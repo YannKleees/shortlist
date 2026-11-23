@@ -6,9 +6,11 @@ import numpy as np
 import pandas as pd
 
 DOMAIN_PTS = {"data_science": 35, "ml_engineering": 32, "analytics": 18, "data_engineering": 15, "other": 5}
-LEVEL_PTS = {"intern": 30, "junior": 27, "mid": 10, "senior": 0, "unknown": 15}
-SETUP_PTS = {"Hybrid": 15, "Remote": 10, "Unknown": 8, "On site": 5}
-LU = r"luxembourg|esch|belval|kirchberg|leudelange|munsbach|bertrange|strassen|junglinster|mamer|bissen|bettembourg"
+LEVEL_PTS = {"intern": 25, "junior": 22, "mid": 8, "senior": 0, "unknown": 12}
+SETUP_PTS = {"Hybrid": 10, "Remote": 7, "Unknown": 5, "On site": 3}
+DID_PTS = 20  # how close the job is to what your CV and projects show you did
+LU = (r"luxembourg|esch|belval|kirchberg|leudelange|munsbach|bertrange|strassen|junglinster|mamer|bissen|bettembourg|"
+      r"senningerberg|hesperange|howald|contern|capellen|windhof|niederanven|mersch|ettelbruck|diekirch|differdange|dudelange|foetz")
 NL = r"utrecht|amsterdam|netherlands|rotterdam|hilversum|eindhoven|den haag|the hague|naarden"
 SPOKEN = ["English", "French", "German", "Luxembourgish"]
 LANGUAGE_PENALTY = 15
@@ -22,6 +24,8 @@ DOMAIN_NOTE = {
 }
 SETUP_NOTE = {"Hybrid": "Hybrid work setup.", "Remote": "Remote work possible.", "Unknown": "Work setup not stated.",
               "On site": "On site, no hybrid option stated."}
+WORK = {"modelling": "modelling", "analysis": "analysis and reporting", "engineering": "data engineering", "software": "software",
+        "people": "client work"}
 
 
 def _num(v):
@@ -34,6 +38,62 @@ def _num(v):
 
 def _tone(points, top):
     return "good" if points >= 0.75 * top else "bad" if points <= 0.35 * top else "ok"
+
+
+def alike(a, b):
+    """How alike two splits of work are (brief.mix), 0 to 1. None when one of them is not known."""
+    if not isinstance(a, list) or not isinstance(b, list) or not a or not b:
+        return None
+    x, y = {m["key"]: m["share"] for m in a}, {m["key"]: m["share"] for m in b}
+    dot = sum(x.get(k, 0) * y.get(k, 0) for k in set(x) | set(y))
+    return dot / ((sum(v * v for v in x.values()) * sum(v * v for v in y.values())) ** 0.5 or 1)
+
+
+def did(r):
+    """(share 0 to 1, note): how much of the job your CV and projects already show. Half of it is how many of the
+    skills it names you can show, a fifth how often you used them, the rest whether the work is the kind you did."""
+    if not r.get("has_cv", True):
+        return 0.0, "Upload your CV to compare."
+    if "posting_text" in r and not (isinstance(r["posting_text"], str) and r["posting_text"].strip()):
+        return 0.5, "The posting is not read yet, so this is half until it is."
+    have, need, like = r.get("have"), r.get("need"), alike(r.get("mix"), r.get("my_mix"))
+    if isinstance(have, list) and isinstance(need, list) and len(have) + len(need) >= 3:
+        share = len(have) / (len(have) + len(need))
+        deep = _num(r.get("depth"))
+        part = 0.5 * share + 0.2 * (share if deep is None else deep) + 0.3 * (share if like is None else like)
+        note = f"Your CV and projects show {len(have)} of the {len(have) + len(need)} skills it names."
+    elif like is not None:
+        part, note = 0.35 + 0.35 * like, "It names too few skills to compare."
+    else:
+        sim = min(max((_num(r.get("sim")) or 0) / 0.5, 0), 1)
+        return sim, "Strong match with your CV." if sim >= 0.6 else "Some overlap with your CV." if sim >= 0.3 else "Little overlap with your CV."
+    if like is not None:
+        job, mine = r["mix"][0]["key"], r["my_mix"][0]["key"]
+        note += (f" Mostly {WORK.get(job, job)}, like what you did." if job == mine
+                 else f" Mostly {WORK.get(job, job)}; you did mostly {WORK.get(mine, mine)}.")
+    return part, note
+
+
+# Luxembourg's social minimum wage, gross per month for full time, since 1 June 2026. It follows the index: update both.
+SSM, SSM_SKILLED = 2771.33, 3325.59
+
+
+def pay(r):
+    """What a job in Luxembourg has to pay you at least, by law, next to what the posting says. None when there is
+    nothing to say. Interns: 30% of the minimum wage when the internship belongs to your studies, 75% when it does not
+    and runs over 12 weeks; with a bachelor the higher minimum wage for skilled work counts."""
+    said = f"The posting says {r['salary']}. " if isinstance(r.get("salary"), str) and r["salary"] else ""
+    sen = r.get("seniority")
+    if not re.search(LU, str(r.get("location") or "").lower()) or sen == "senior" or r.get("job_type") == "Working student":
+        return {"key": "pay", "label": "Pay", "points": 0, "max": 0, "tone": "", "note": said.strip()} if said else None
+    base = SSM_SKILLED if r.get("graduate") else SSM
+    if sen == "intern":
+        note = (f"By law at least €{round(0.3 * SSM):,} a month if the internship is part of your studies, "
+                f"€{round(0.75 * base):,} if it is not and runs over 12 weeks.")
+    else:
+        note = (f"Do not go below €{round(base):,} a month gross (€{round(12 * base):,} a year), "
+                f"the legal minimum {'for someone with your degree' if r.get('graduate') else 'in Luxembourg'}.")
+    return {"key": "pay", "label": "Pay", "points": 0, "max": 0, "tone": "", "note": said + note}
 
 
 def wanted(profile):
@@ -68,20 +128,20 @@ def explain(r, spoken=None, profile=None):
 
     sen, yrs = r.get("seniority") or "unknown", _num(r.get("years_required"))
     own = w["years"] if w else 0
-    pts = LEVEL_PTS.get(sen, 15)
+    pts = LEVEL_PTS.get(sen, 12)
     note = {"intern": "Internship, no experience needed.", "junior": "Junior level.", "mid": "Mid level role.",
             "senior": "Senior level.", "unknown": "Level not stated."}[sen if sen in LEVEL_PTS else "unknown"]
     if w and w["levels"]:
         if sen in w["levels"]:
-            pts, note = 30, f"{note.rstrip('.')}, a level you are looking for."
+            pts, note = 25, f"{note.rstrip('.')}, a level you are looking for."
         elif sen in LEVEL_PTS and sen != "unknown":
-            pts = {"intern": 12, "junior": 20, "mid": 10, "senior": 0}[sen]
+            pts = {"intern": 10, "junior": 17, "mid": 8, "senior": 0}[sen]
     gap = None if yrs is None else yrs - own
     if gap is not None and gap >= 3:
         pts = 0
     elif gap is not None and gap >= 2:
-        pts = min(pts, 10)
-    parts.append({"key": "level", "label": "Level", "points": pts, "max": 30, "tone": _tone(pts, 30), "note": note})
+        pts = min(pts, 8)
+    parts.append({"key": "level", "label": "Level", "points": pts, "max": 25, "tone": _tone(pts, 25), "note": note})
     if yrs is not None and yrs >= 1:
         mine = "under 1 year" if own < 1 else f"{int(own)} year{'' if int(own) == 1 else 's'}"
         parts.append({"key": "experience", "label": "Experience", "points": 0, "max": 0,
@@ -89,10 +149,10 @@ def explain(r, spoken=None, profile=None):
                       "note": f"Asks for {int(yrs)} year{'' if int(yrs) == 1 else 's'} of experience. You have {mine}."})
 
     setup = r.get("work_setup") or "Unknown"
-    pts = SETUP_PTS.get(setup, 8)
+    pts = SETUP_PTS.get(setup, 5)
     if w and w["setup"] in SETUP_PTS and w["setup"] != "Hybrid":
-        pts = 15 if setup == w["setup"] else {"Hybrid": 11, "Unknown": 8}.get(setup, 4)
-    parts.append({"key": "setup", "label": "Work setup", "points": pts, "max": 15, "tone": _tone(pts, 15), "note": SETUP_NOTE.get(setup, "")})
+        pts = 10 if setup == w["setup"] else {"Hybrid": 7, "Unknown": 5}.get(setup, 3)
+    parts.append({"key": "setup", "label": "Work setup", "points": pts, "max": 10, "tone": _tone(pts, 10), "note": SETUP_NOTE.get(setup, "")})
 
     km, loc = _num(r.get("distance_km")), str(r.get("location") or "").lower()
     if setup == "Remote":
@@ -108,16 +168,9 @@ def explain(r, spoken=None, profile=None):
         pts, note = 3, "Distance unknown. Add your home address in Settings." if loc else "Location not stated."
     parts.append({"key": "distance", "label": "Distance", "points": pts, "max": 10, "tone": _tone(pts, 10), "note": note})
 
-    sim = _num(r.get("sim"))
-    pts = int(round(10 * min(max((sim or 0) / 0.5, 0), 1)))
-    note = "Upload your CV to compare." if not r.get("has_cv", True) else (
-        "Strong match with your CV." if pts >= 6 else "Some overlap with your CV." if pts >= 3 else "Little overlap with your CV.")
-    have, need = r.get("have"), r.get("need")
-    if r.get("has_cv", True) and isinstance(have, list) and isinstance(need, list) and len(have) + len(need) >= 3:
-        # The skills the posting names say more than how many words it shares with the CV.
-        pts = int(round(10 * len(have) / (len(have) + len(need))))
-        note = f"Your CV and projects show {len(have)} of the {len(have) + len(need)} skills it names."
-    parts.append({"key": "cv", "label": "CV match", "points": pts, "max": 10, "tone": _tone(pts, 10), "note": note})
+    part, note = did(r)
+    pts = int(round(DID_PTS * part))
+    parts.append({"key": "cv", "label": "What you did", "points": pts, "max": DID_PTS, "tone": _tone(pts, DID_PTS), "note": note})
 
     langs = list(r.get("languages_required") or [])
     missing = [lg for lg in langs if lg not in spoken]
@@ -132,6 +185,8 @@ def explain(r, spoken=None, profile=None):
     if isinstance(deg, dict) and deg.get("note"):
         parts.append({"key": "degree", "label": "Degree", "points": -DEGREE_PENALTY if deg["tone"] == "bad" else 0, "max": 0,
                       "tone": deg["tone"], "note": deg["note"]})
+    if money := pay(r):
+        parts.append(money)
     return parts
 
 

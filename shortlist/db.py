@@ -15,7 +15,7 @@ JOB_COLUMNS = {
     "deadline": "TEXT DEFAULT ''", "cv_sent": "INTEGER DEFAULT 0", "applied_on": "TEXT DEFAULT ''",
     "follow_up": "TEXT DEFAULT ''", "replied_on": "TEXT DEFAULT ''", "posting_text": "TEXT DEFAULT ''",
     "salary": "TEXT DEFAULT ''", "distance_km": "REAL", "reasons": "TEXT DEFAULT ''",
-    "skills": "TEXT DEFAULT ''", "needs": "TEXT DEFAULT ''", "sent_by_user": "INTEGER", "facts": "TEXT DEFAULT ''",
+    "skills": "TEXT DEFAULT ''", "needs": "TEXT DEFAULT ''", "sent_by_user": "INTEGER", "facts": "TEXT DEFAULT ''", "level": "TEXT DEFAULT ''",
     "created_at": "TEXT NOT NULL", "updated_at": "TEXT NOT NULL",
 }
 JOB_FIELDS = list(JOB_COLUMNS)
@@ -458,9 +458,6 @@ def drop_push(con, endpoint):
 
 
 # Mails to and from companies, shown in the inbox and on each job
-
-MAIL_FIELDS = ("id", "job_id", "msgid", "date", "kind", "sender", "sender_name", "subject", "body", "seen", "created_at")
-
 
 def add_mail(con, job_id, e):
     seen = 1 if e["kind"] == "sent" else 0

@@ -2,6 +2,7 @@
 
 import re
 
+from .brief import degrees
 from .skills import find_skills
 
 SECTIONS = {
@@ -38,6 +39,8 @@ def checks(text):
          "tip": "Show results with numbers: 'cut report time by 40%', 'model used by 300 people'." if numbers < 3 else f"{numbers} results with numbers."},
         {"key": "verbs", "label": "Strong verbs", "ok": action_lines >= 3,
          "tip": "Start bullets with what you did: Built, Led, Analysed, Automated."},
+        {"key": "degree", "label": "Degree", "ok": bool(degrees(t)),
+         "tip": "No degree was found. Write it out with the school and the years, for example 'BSc Economics, 2021 to 2024'."},
         {"key": "dates", "label": "Dates", "ok": len(re.findall(r"\b(?:19|20)\d{2}\b", t)) >= 2, "tip": "Give each role and degree its dates."},
         {"key": "skills", "label": "Named skills", "ok": len(find_skills(t)) >= 5,
          "tip": "Name the tools you use, for example Python, SQL, Power BI. Job filters search for them."},

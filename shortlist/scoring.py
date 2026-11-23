@@ -4,10 +4,10 @@ import os
 import pandas as pd
 
 from . import brief
-from .extract import DEFAULT_MODEL, llm_extract, rule_extract, salary_text
+from .extract import DEFAULT_MODEL, SENIORITY, llm_extract, rule_extract, salary_text
 from .score import SPOKEN, explain, fit_label, prior_score, pros_cons, total
 from .similarity import cv_similarity
-from .skills import gaps
+from .skills import depth, gaps
 
 APP_SETUP = {"Hybrid": "Hybrid", "Remote": "Remote", "On site": "On site", "Unknown": "Unknown"}
 
@@ -28,6 +28,9 @@ def extract(text, cv, title, use_llm):
 def frame(jobs, cv, use_llm=False, spoken=None, profile=None):
     texts = [job_text(j) for j in jobs]
     ext = [extract(t, cv, j.get("role", ""), use_llm) for t, j in zip(texts, jobs, strict=True)]
+    for e, j in zip(ext, jobs, strict=True):
+        if j.get("level") in SENIORITY:  # you said what level it is: that wins over what was read
+            e.update(seniority=j["level"], job_type="Internship" if j["level"] == "intern" else "Job" if e["seniority"] == "intern" else e["job_type"])
     df = pd.concat([pd.DataFrame(jobs).reset_index(drop=True), pd.DataFrame(ext)], axis=1)
     df = df.loc[:, ~df.columns.duplicated(keep="last")]
     df["location"] = df.get("location", pd.Series([""] * len(df))).fillna("")
@@ -48,9 +51,14 @@ def score_job(job, cv, distance_km=None, spoken=None, profile=None):
     r = df.iloc[0].to_dict()
     facts = brief.facts(job.get("posting_text") or "", r, cv, profile)
     r["degree_fit"] = facts["degreeFit"]
+    mine = profile["degrees"] if profile and "degrees" in profile else brief.degrees(cv)
+    r["graduate"] = any(d["done"] for d in mine)
+    r["salary"] = job.get("salary") or salary_text(job.get("posting_text") or "")
     have, need = gaps(job_text(job), cv, r.get("languages_required") or [], spoken or SPOKEN)
     if job.get("posting_text"):
         r["have"], r["need"] = have, [n for n in need if n not in (r.get("languages_required") or [])]
+        r["depth"] = depth(have, r["have"] + r["need"], cv)
+        r["mix"], r["my_mix"] = facts["mix"], brief.mix(cv)
     parts = explain(r, spoken, profile)
     score = pd.Series([total(parts, r, profile)])
     rule_pros, rule_cons = pros_cons(r, spoken, profile)

@@ -1,6 +1,9 @@
 import json
+import sqlite3
 from datetime import date
+from types import SimpleNamespace
 
+import requests
 from conftest import signed_in
 
 from shortlist import brief, discover, ingest
@@ -71,11 +74,44 @@ def test_degree_asked_takes_the_lowest_level_that_is_enough():
     assert brief.degree_asked("You are currently pursuing a Master's degree in data science.")["student"]
 
 
+def test_degree_asked_reads_postings_that_arrive_as_one_line():
+    one_line = ("About the Role We are looking for a curious student to join our Finance team. " * 4 + "Your Profile "
+                "• Currently pursuing a degree in Data Analytics, Computer Science, or a related field. • Strong interest in data.")
+    d = brief.degree_asked(one_line)
+    assert d["level"] == "degree" and d["student"] and d["quote"].startswith("Currently pursuing a degree")
+    glued = "You will work with teams globally.You would be a great fit if you have:- Bachelor's degree or equivalent- SQL " + "and more " * 60
+    assert brief.degree_asked(glued)["level"] == "bachelor"
+    assert brief.degree_asked("Diplôme universitaire (Bac +3 ou plus) à orientation mathématique ou informatique")["level"] == "bachelor"
+    assert brief.degree_asked("Niveau d'études minimum Bac + 4")["level"] == "master"
+    assert brief.degree_asked("A Master's degree is a plus.") is None
+    assert brief.degree_asked("High degree of autonomy. Six-degree-of-freedom estimators.") is None
+    assert brief.degree_asked("We are seeking a motivated PhD candidate to join the project.") is None
+
+
 def test_degrees_are_read_from_the_education_lines_of_a_cv():
     mine = brief.degrees(CV, today=date(2026, 11, 10))
     assert [(d["level"], d["done"]) for d in mine] == [("master", False), ("bachelor", True)], "the summary line is not a degree"
     assert mine[0]["field"] == "Applied Data Science" and mine[0]["year"] == 2027
     assert brief.degree_label(mine[1]) == "BSc Data Science and Artificial Intelligence"
+
+
+def test_degrees_are_found_when_the_school_and_the_degree_sit_on_two_lines():
+    school_first = """Yann Example
+Data science MSc student seeking a junior role.
+Education
+Utrecht UniversitySep 2026 – Aug 2027 (expected)
+M.Sc. Applied Data Science Utrecht, Netherlands
+Maastricht UniversitySep 2023 – Jun 2026
+B.Sc. Data Science and Artificial Intelligence Maastricht, Netherlands
+• Thesis on recommender systems
+Experience
+Webmaster, Student Association Oct 2024 – Sep 2026
+"""
+    mine = brief.degrees(school_first, today=date(2026, 11, 19))
+    assert [(d["level"], d["field"], d["done"], d["year"]) for d in mine] == [
+        ("master", "Applied Data Science", False, 2027), ("bachelor", "Data Science and Artificial Intelligence", True, 2026)]
+    degree_first = "Education\nMSc Statistics\nLeiden University, 2019 – 2021\nBSc Mathematics\nGhent University, 2016 – 2019\n"
+    assert [(d["level"], d["year"]) for d in brief.degrees(degree_first, today=date(2026, 11, 19))] == [("master", 2021), ("bachelor", 2019)]
 
 
 def test_degree_fit_compares_what_is_asked_with_what_you_have():
@@ -102,10 +138,29 @@ def test_score_follows_what_you_asked_for():
     profile = {"roles": ["Data Analyst"], "levels": ["junior"], "setup": "Remote", "years": 0}
     r = {"role": "Junior Data Analyst (m/f)", "seniority": "junior", "domain": "analytics", "work_setup": "Remote", "distance_km": 10, "sim": 0.2}
     parts = {p["key"]: p for p in explain(r, profile=profile)}
-    assert parts["field"]["points"] == 35 and parts["level"]["points"] == 30 and parts["setup"]["points"] == 15
+    assert parts["field"]["points"] == 35 and parts["level"]["points"] == 25 and parts["setup"]["points"] == 10
     assert {p["key"]: p for p in explain(r)}["field"]["points"] == 18, "without wishes the general weights apply"
     other = {p["key"]: p for p in explain({**r, "role": "Data Engineer", "domain": "data_engineering"}, profile=profile)}
     assert other["field"]["points"] == 15 and "not the field" in other["field"]["note"]
+
+
+def test_a_job_is_weighed_against_what_you_did():
+    mine = [{"key": "modelling", "share": 70}, {"key": "software", "share": 30}]
+    r = {"role": "Data Scientist", "domain": "data_science", "have": ["Python", "PyTorch", "SQL"], "need": ["Spark"], "depth": 0.6, "my_mix": mine}
+    cv = lambda row: next(p for p in explain(row) if p["key"] == "cv")
+    close = cv({**r, "mix": [{"key": "modelling", "share": 80}, {"key": "people", "share": 20}]})
+    apart = cv({**r, "mix": [{"key": "analysis", "share": 90}, {"key": "people", "share": 10}]})
+    assert close["max"] == 20 and close["points"] > apart["points"], "the same skills count more in a job like the work you did"
+    assert close["note"] == "Your CV and projects show 3 of the 4 skills it names. Mostly modelling, like what you did."
+    assert apart["note"].endswith("Mostly analysis and reporting; you did mostly modelling.")
+    assert cv({**r, "depth": 0.25, "mix": None})["points"] < cv({**r, "depth": 0.75, "mix": None})["points"], "skills you used often weigh more"
+    few = cv({**r, "have": ["Python"], "need": [], "mix": mine})
+    assert few["points"] == 14 and few["note"].startswith("It names too few skills to compare.")
+    assert cv({**r, "has_cv": False})["points"] == 0
+    assert cv({"role": "Data Scientist", "posting_text": "", "sim": 0.01})["points"] == 10, "a posting nobody read yet is not held against the job"
+    from shortlist.skills import depth
+    evidence = "Skills: Python, SQL, PyTorch\nBuilt a recommender in Python with PyTorch\nfridgy: a pantry app, Python and FastAPI\n"
+    assert depth(["Python", "SQL"], ["Python", "SQL", "Spark"], evidence) == (3 + 1) / 9
 
 
 def test_experience_is_weighed_against_your_own_years():
@@ -133,12 +188,32 @@ def test_search_reads_result_cards_once_each():
     asked = []
     out = discover.search({"roles": ["Data Scientist", "Data Analyst"], "where": ["Luxembourg"], "levels": ["intern", "junior"]},
                           fetch=lambda url: asked.append(url) or page, sleep=lambda s: None, sources=["linkedin"])
-    assert len(out) == 2 and len(asked) == 2, "the same job under two job titles counts once"
+    assert len(out) == 2 and len(asked) == 9, "the same job under several searches counts once"
     assert "keywords=Data+Scientist" in asked[0] and "location=Luxembourg" in asked[0] and "f_E=1%2C2%2C3" in asked[0]
+    assert [u.split("keywords=")[1].split("&")[0] for u in asked] == [
+        "Data+Scientist", "Data+Analyst", "AI+Engineer", "Machine+Learning", "Business+Intelligence", "Analyste+de+donn%C3%A9es",
+        "Data+internship", "stage+Data", "junior+Data"]
+
+
+def test_internships_are_also_searched_by_subject():
+    prof = {"roles": ["Data Scientist", "Data Analyst", "Machine Learning Engineer"], "levels": ["intern"]}
+    assert discover.queries(prof) == [("Data Scientist", False), ("Data Analyst", False), ("Machine Learning Engineer", False),
+                                      ("AI Engineer", True), ("Business Intelligence", True), ("Analyste de données", True),
+                                      ("MLOps Engineer", True), ("Data internship", True), ("stage Data", True),
+                                      ("Machine Learning internship", True), ("stage Machine Learning", True)]
+    assert discover.queries({"roles": ["Nurse"], "levels": ["mid"]}) == [("Nurse", False)]
+    page = card(1, "Internship OCC - Data Analysis", "Luxair") + card(2, "Banking Intern", "Contoso") + card(3, "Business Intelligence Intern", "Fabrikam")
+    out = discover.search({**prof, "roles": ["Data Analyst"], "where": ["Luxembourg"]}, sources=["linkedin"], sleep=lambda s: None,
+                          fetch=lambda url: page if "internship" in url else "")
+    assert [f["title"] for f in out] == ["Internship OCC - Data Analysis", "Business Intelligence Intern"], "an internship in another field is left out"
+    assert out[0]["query"] == "Data internship"
 
 
 def test_search_says_so_when_nothing_answers():
+    asked = []
+
     def down(url):
+        asked.append(url)
         raise RuntimeError("offline")
     try:
         discover.search({"roles": ["Data Scientist"], "where": ["Luxembourg"]}, fetch=down, post=lambda url, body: down(url),
@@ -147,6 +222,11 @@ def test_search_says_so_when_nothing_answers():
         assert "did not answer" in str(e)
     else:
         raise AssertionError("expected an error")
+    assert sum("jobs.lu" in u for u in asked) == 2, "a site that failed twice running is not asked a third time"
+    asked.clear()
+    discover.search({"roles": ["Data Scientist"], "where": ["Luxembourg"]}, fetch=lambda url: asked.append(url) or "", sleep=lambda s: None,
+                    sources=["silicon"])
+    assert len(asked) == 1 and "q=Data+Scientist" in asked[0], "a slow site is asked for your own job titles only"
 
 
 JOBS_LU = """<article class="job-list-item" id="job-id-501"><span class="date"> 1 Day Ago </span>
@@ -187,6 +267,12 @@ def test_each_site_is_read_its_own_way():
     ict = discover.parse_ictjob("""<li class="search-item"><a class="job-title" href="https://www.ictjob.lu/en/job/keyteo-data-analyst/1-21 ">
         <h2>Data Analyst</h2></a><span class="job-company"> Keyteo</span><span class="job-date">23/12</span></li>""", today)[0]
     assert ict["id"] == "ict-1-21" and ict["company"] == "Keyteo" and ict["posted"] == "2025-12-23", "a date still to come was last year"
+    jobs = json.dumps({"jobs": [{"id": "64455", "source_title": "Data Analyst  (F/H)", "enrich_company_name": "Fabrikam", "enrich_geo_city": "Kapellen",
+                                 "system_date_found": "2026-11-04T16:01:38Z"}, {"id": "", "source_title": "No number"}]}, separators=(",", ":"))
+    flight = "".join(f"<script>self.__next_f.push([1,{json.dumps(part)}])</script>" for part in ('3:["$","div",null,{"q":"x",', jobs[1:-1] + "}]"))
+    assert discover.parse_talent(flight) == [{"id": "tal-64455", "title": "Data Analyst (F/H)", "company": "Fabrikam", "location": "Kapellen, Luxembourg",
+                                              "link": "https://lu.talent.com/view?id=64455", "posted": "2026-11-04", "source": "Talent.com", "text": ""}]
+    assert discover.parse_talent("<html>no data</html>") == []
 
 
 def test_one_job_on_three_sites_counts_once_and_only_what_was_asked_stays():
@@ -242,7 +328,7 @@ def test_find_jobs_look_at_one_save_it_skip_another(tmp_path):
     assert r["sources"]["LinkedIn"] == {"found": 3, "ok": True} and r["sources"]["EURES"]["found"] == 1 and not r["sources"]["jobs.lu"]["found"]
     whole = next(f for f in r["items"] if f["id"] == "eu-e1")
     assert whole["read"] and whole["source"] == "EURES" and whole["facts"]["years"] == 2, "EURES sends the posting with the result"
-    assert c.post("/api/finds/eu-e1/skip").json() == {"id": "eu-e1"}
+    assert c.post("/api/finds/eu-e1/skip").json() == {"id": "eu-e1", "gone": []}
     assert c.get("/api/status").json()["finds"]["new"] == 2
     r["items"] = [f for f in r["items"] if f["id"] != "eu-e1"]
     assert c.post("/api/finds/search").json()["added"] == 0, "the same jobs are not found twice"
@@ -257,21 +343,59 @@ def test_find_jobs_look_at_one_save_it_skip_another(tmp_path):
 
     job = c.post("/api/finds/li-111/save").json()
     assert job["company"] == "Northwind" and job["hasText"] and job["facts"]["mix"], "the posting comes along, no second download"
-    assert c.post("/api/finds/li-333/skip").json() == {"id": "li-333"}
+    assert c.post("/api/finds/li-333/skip").json()["id"] == "li-333"
     assert c.get("/api/finds").json()["items"] == []
     assert c.post("/api/finds/search").json()["added"] == 0, "saved and skipped jobs do not come back"
     assert c.post("/api/finds/li-999/read").status_code == 404
 
-    # Twice a day the app searches by itself and tells your phone about the jobs that fit.
+    # Listings from a site the app cannot read itself are handed in, and go through the same door as a search.
+    handed = [{"title": "Data Scientist", "company": "Northwind", "link": "https://to.indeed.com/aa1"},
+              {"title": "Senior Data Scientist", "company": "Adatum", "link": "https://to.indeed.com/aa2"},
+              {"title": "Data Science Intern (m/f)", "company": "Adatum", "location": "Luxembourg", "link": "https://to.indeed.com/aa3",
+               "posted": "November 19, 2026", "text": POSTING}]
+    r = c.post("/api/finds/import", json={"items": handed}).json()
+    assert r["added"] == 1 and r["found"] == 3, "not the job you saved, not the senior one"
+    got = r["items"][0]
+    assert (got["id"], got["source"], got["posted"], got["read"]) == ("indeed-aa3", "Indeed", "2026-11-19", True)
+    assert c.post("/api/finds/import", json={"items": handed}).json()["added"] == 0
+    assert c.post("/api/finds/import", json={"items": [{"title": "No link"}]}).status_code == 422
+    c.post("/api/finds/indeed-aa3/skip")
+
+    # Twice a day the app searches by itself. Your phone hears about the jobs that fit once, in the morning summary.
     sent = []
     a.state.pusher.notify = lambda title, body, **kw: sent.append((title, body, kw.get("url")))
     assert a.state.find() is None, "it searched a moment ago"
     c.put("/api/settings", json={"profile": {"roles": "Data Scientist", "levels": ["junior"], "where": "Luxembourg", "years": "2"}})
     eures["jvs"].append({"id": "e9", "title": "Data Scientist", "description": POSTING, "employer": {"name": "Wingtip"}})
     good = a.state.find(every_hours=0, pause=0)
-    assert [f["id"] for f in good] == ["eu-e9"] and sent[-1][0] == "1 new job that fits you" and sent[-1][2] == "/#/find"
-    assert "Data Scientist at Wingtip" in sent[-1][1]
-    assert a.state.find(every_hours=0, pause=0) == [] and len(sent) == 1, "nothing new, no notification"
+    assert [f["id"] for f in good] == ["eu-e9"] and sent == [], "no notification per search"
+    assert a.state.find(every_hours=0, pause=0) == []
+    from datetime import date
+    parts = a.state.daily(date.today().isoformat())
+    assert parts[-1].startswith("1 new job that fits you: Data Scientist at Wingtip") and sent[-1][2] == "/#/find" and len(sent) == 1
+
+    # Feedback: a reason for skipping moves jobs like it down, a hidden company stays away, a wrong level can be corrected.
+    eures["jvs"] += [{"id": "f1", "title": "Data Scientist", "description": POSTING, "employer": {"name": "Proseware"}},
+                     {"id": "f2", "title": "Data Scientist", "description": POSTING.replace("forecasting", "pricing"), "employer": {"name": "Litware"}}]
+    a.state.find(every_hours=0, pause=0)
+    before = {f["id"]: f for f in c.get("/api/finds").json()["items"]}
+    assert before["eu-f1"]["rank"] == before["eu-f1"]["score"] and before["eu-f1"]["moved"] == [] and before["eu-f1"]["level"] and "have" in before["eu-f1"]
+    assert c.post("/api/finds/eu-e9/skip", json={}).json()["gone"] == []
+    c.post("/api/finds/eu-e9/skip", json={"why": "field"})
+    after = {f["id"]: f for f in c.get("/api/finds").json()["items"]}
+    assert after["eu-f1"]["rank"] == after["eu-f1"]["score"] - 6 and "wrong field" in after["eu-f1"]["moved"][0]
+    assert c.get("/api/finds/match?q=PRICING litware").json()["ids"] == ["eu-f2"] and c.get("/api/finds/match?q=").json()["ids"] == []
+    fixed = c.post("/api/finds/eu-f1/level", json={"level": "senior"}).json()
+    assert fixed["level"] == "senior" and fixed["score"] < before["eu-f1"]["score"]
+    assert c.post("/api/finds/eu-f1/level", json={"level": "boss"}).status_code == 422
+    assert c.post("/api/finds/eu-f2/skip", json={"why": "company"}).json()["gone"] == []
+    r = c.get("/api/finds").json()
+    assert r["hidden"] == ["Litware"] and "eu-f2" not in [f["id"] for f in r["items"]]
+    eures["jvs"].append({"id": "f3", "title": "Data Scientist II", "description": POSTING, "employer": {"name": "Litware S.A."}})
+    a.state.find(every_hours=0, pause=0)
+    assert "eu-f3" not in [f["id"] for f in c.get("/api/finds").json()["items"]], "a hidden company does not come back"
+    assert c.post("/api/finds/hidden", json={"company": "Litware", "hide": False}).json()["hidden"] == []
+    assert c.get("/api/market").json()["answers"] == []
 
 
 def test_a_job_page_says_what_the_job_is(tmp_path):
@@ -280,10 +404,145 @@ def test_a_job_page_says_what_the_job_is(tmp_path):
     c.post("/api/cv", files={"file": ("cv.txt", CV.encode(), "text/plain")})
     job = c.post("/api/jobs/add", json={"text": "Data Scientist at Northwind, Luxembourg\n" + POSTING}).json()["results"][0]["job"]
     f = job["facts"]
-    assert f["years"] == 2 and f["yearsQuote"].startswith("• At least 2 years") and len(f["tasks"]) == 3
+    assert f["years"] == 2 and f["yearsQuote"].startswith("At least 2 years") and len(f["tasks"]) == 3
     assert f["degreeFit"]["tone"] == "ok" and f["myDegrees"][0] == "MSc Applied Data Science (in progress)"
     notes = {p["key"]: p["note"] for p in job["reasons"]}
     assert notes["experience"] == "Asks for 2 years of experience. You have under 1 year."
     assert "skills it names" in notes["cv"]
     helper_view = c.get(f"/api/jobs/{job['id']}").json()
     assert helper_view["facts"]["tasks"] == f["tasks"]
+
+
+def test_xing_and_hellowork_cards_are_read():
+    today = date(2026, 11, 21)
+    x = discover.parse_xing("""<article data-testid="job-search-result"><a aria-label="AI Solution Engineer (w/m/d)" href="https://de.moovijob.com/x/ai?utm=1"></a>
+        <p>Externes Job-Angebot</p><h2>AI Solution Engineer (w/m/d)</h2><p>DekaBank</p><p>Niederanven</p><p>Vor 7 Tagen</p></article>
+        <article data-testid="job-search-result"><a aria-label="Data Analyst" href="/jobs/trier-data-analyst-158896874"></a>
+        <h2>Data Analyst</h2><p>Contoso</p></article>""", today)
+    assert (x[0]["title"], x[0]["company"], x[0]["location"]) == ("AI Solution Engineer (w/m/d)", "DekaBank", "Niederanven")
+    assert (x[0]["posted"], x[0]["source"]) == ("2026-11-14", "XING")
+    assert x[0]["link"] == "https://de.moovijob.com/x/ai?utm=1" and x[0]["id"].startswith("xing-")
+    assert (x[1]["id"], x[1]["link"], x[1]["location"]) == ("xing-158896874", "https://www.xing.com/jobs/trier-data-analyst-158896874", "")
+    h = discover.parse_hellowork("""<li data-id-storage-item-id="85091539"><input name="title" value="Data Scientist H/F">
+        <input name="company" value="WORKPLACE">
+        <p>Data Scientist H/F</p><p>WORKPLACE</p><p>Luxembourg</p><p>CDI</p><p>il y a 2 semaines</p></li><li data-id-storage-item-id="1"></li>""", today)
+    assert h == [{"id": "hw-85091539", "title": "Data Scientist H/F", "company": "WORKPLACE", "location": "Luxembourg",
+                  "link": "https://www.hellowork.com/fr-fr/emplois/85091539.html", "posted": "2026-11-07", "source": "HelloWork", "text": ""}]
+
+
+def test_the_other_names_of_a_job_are_found_too():
+    prof = {"roles": ["Data Scientist", "Machine Learning Engineer"], "levels": ["junior"]}
+    for title in ("Ingénieur IA générative (LLM) Junior (H/F)", "GenAI Developer", "AI Engineer", "Datenanalyst (m/w/d)"):
+        assert discover.relevant(title, {**prof, "roles": prof["roles"] + ["Data Analyst"]}), title
+    assert not discover.relevant("AI Sales Executive", prof) and not discover.relevant("Ingénieur IA", {"roles": ["Nurse"]})
+    assert not discover.relevant("Data Protection Analyst", {"roles": ["Data Analyst"]}), "an analyst of the law about data"
+    assert discover.clean_title("Data Scientist (m/f/d) (réf. E26000850)") == "Data Scientist"
+
+
+def test_a_posting_is_read_without_the_jobs_next_to_it():
+    page = """<html><body><h1>Data Analyst</h1><div><p>You build reports in SQL and Power BI for the finance team.</p></div>
+        <aside><article class="JobCard_card__TSiPB"><h2 class="JobCard_title__X32Qk">Senior Data Engineer</h2>
+        <p>We are looking for a Senior Data Engineer with 8 years of experience.</p></article></aside></body></html>"""
+    text = discover.read({"source": "Talent.com", "link": "https://lu.talent.com/view?id=1"}, fetch=lambda url: page)
+    assert "Power BI" in text and "Senior" not in text
+
+
+def test_towns_across_the_border_are_asked_only_when_wanted():
+    page, asked = card(1, "Data Scientist", "Northwind"), []
+    prof = {"roles": ["Data Scientist"], "where": ["Luxembourg"], "levels": []}
+
+    def places(p):
+        asked.clear()
+        discover.search(p, fetch=lambda url: asked.append(url) or page, sleep=lambda s: None, sources=["linkedin"])
+        return [u.split("location=")[1].split("&")[0] for u in asked]
+    assert set(places(prof)) == {"Luxembourg"}
+    assert places({**prof, "border": True}) == ["Luxembourg"] * 3 + ["Trier", "Saarbr%C3%BCcken", "Metz", "Arlon"], \
+        "there only the job title itself is searched"
+    spots = lambda key, scope: [s["place"] for s in discover._spots(key, scope, ["Luxembourg"], True)]
+    assert spots("stepstone", "de") == ["Trier", "Saarbrücken"] and spots("hellowork", "country") == ["Luxembourg", "Metz"]
+    assert spots("jobs_lu", "lu") == ["Luxembourg"] and spots("eures", "country") == ["Luxembourg"]
+    assert discover._spots("linkedin", "any", ["Berlin"], True) == [{"place": "Berlin", "cc": "de", "country": "Germany"}]
+
+
+def test_four_more_sites_are_read():
+    today = date(2026, 11, 21)
+    a = discover.parse_alleyes("""<a data-track-event="offer_click" data-track-name="Data Scientist (m/f/d)" data-track-company="ACD"
+        href="/jobs/data-scientist-m-f-d-acd-6f978c"><p>Data Scientist (m/f/d)</p><p>ACD</p><p>Luxembourg</p><p>19/11/2026</p><p>Voir l'offre</p></a>
+        <a data-track-event="offer_click" data-track-name="" href="/jobs/x"></a>""")
+    assert a == [{"id": "aeom-data-scientist-m-f-d-acd-6f978c", "title": "Data Scientist (m/f/d)", "company": "ACD", "location": "Luxembourg",
+                  "link": "https://alleyesonme.jobs/jobs/data-scientist-m-f-d-acd-6f978c", "posted": "2026-11-19", "source": "All Eyes On Me",
+                  "text": ""}]
+    s = discover.parse_silicon("""<article class="sb-card"><h2><a class="sb-card__link" href="https://www.siliconluxembourg.lu/jobs/?job=7lldDM">
+        Junior Machine Learning Engineer</a></h2><p class="sb-card__company">Artec</p><span class="sb-meta">Senningerberg, LU</span>
+        <span class="sb-meta">Hybrid</span><span>2 weeks ago</span><p>About the job, in a few words.</p></article><article class="sb-card"></article>""", today)
+    assert (s[0]["id"], s[0]["title"], s[0]["company"], s[0]["location"], s[0]["posted"]) == (
+        "sil-7lldDM", "Junior Machine Learning Engineer", "Artec", "Senningerberg, LU", "2026-11-07")
+    assert len(s) == 1 and s[0]["text"] == "", "the card only has the first lines; the posting is read from its page"
+    w = discover.parse_workable({"jobs": [{"id": "33-4b", "title": "Machine Learning Intern", "url": "https://jobs.workable.com/view/7ko/ml",
+                                           "company": {"title": "Helical"}, "location": {"city": "Luxembourg", "countryName": "Luxembourg"},
+                                           "created": "2026-11-06T16:44:32.144Z", "description": "<p>Build models.</p>",
+                                           "requirementsSection": "<ul><li>Python</li></ul>"}, {"title": "no id"}]})
+    assert (w[0]["id"], w[0]["company"], w[0]["location"], w[0]["posted"]) == ("wk-33-4b", "Helical", "Luxembourg, Luxembourg", "2026-11-06")
+    assert len(w) == 1 and "Build models." in w[0]["text"] and "Python" in w[0]["text"]
+    t = discover.parse_stepstone("""<article data-at="job-item" id="job-item-14779507">
+        <a data-at="job-item-title" href="/stellenangebote--Data-Analyst--14779507-inline.html?x=1">
+        Data Analyst (m/w/d)</a><span data-at="job-item-company-name">Universität Trier</span><span data-at="job-item-location">Trier</span>
+        <span data-at="job-item-timeago">vor 9 Stunden</span></article>
+        <article data-at="job-item" id="job-item-2"><a data-at="job-item-title" href="/x">Data Analyst</a>
+        <span data-at="job-item-location">bundesweit, Home-Office</span></article>""", today)
+    assert t == [{"id": "ss-14779507", "title": "Data Analyst (m/w/d)", "company": "Universität Trier", "location": "Trier",
+                  "link": "https://www.stepstone.de/stellenangebote--Data-Analyst--14779507-inline.html", "posted": "2026-11-21",
+                  "source": "StepStone", "text": ""}], "a job anywhere in Germany is not a job near Trier"
+    asked = []
+    discover.stepstone("Data Analyst", {"place": "Saarbrücken"}, lambda url: asked.append(url) or "", None, {})
+    assert asked == ["https://www.stepstone.de/jobs/data-analyst/in-saarbr%C3%BCcken?radius=30"]
+
+
+def test_a_posting_that_was_taken_down_leaves_the_list(tmp_path):
+    def missing(url):
+        raise requests.HTTPError(response=SimpleNamespace(status_code=404))
+
+    def busy(url):
+        raise requests.HTTPError(response=SimpleNamespace(status_code=503))
+    f = {"link": "https://www.linkedin.com/jobs/view/1000111/"}
+    assert discover.gone(f, missing) and not discover.gone(f, busy), "a site that is busy says nothing about the job"
+    assert discover.gone(f, lambda url: "<figcaption>No longer accepting applications</figcaption>")
+    assert not discover.gone(f, lambda url: "<h1>Data Scientist</h1>") and not discover.gone(f, lambda url: 1 / 0)
+
+    state = {"down": False}
+
+    def fetch(url):
+        if state["down"] and "jobPosting/1000111" in url:
+            raise requests.HTTPError(response=SimpleNamespace(status_code=404))
+        return card(1000111, "Data Scientist", "Northwind") + card(1000333, "Data Analyst", "Fabrikam") if "seeMoreJobPostings" in url else "<h1>a job</h1>"
+    a = create_app(tmp_path / "a.db", fetch=fetch, post=lambda url, body: "{}", wiki_get=None, geo_get=None, env={})
+    c = signed_in(a)
+    c.put("/api/settings", json={"profile": {"roles": "Data Scientist, Data Analyst", "where": "Luxembourg"}})
+    assert c.post("/api/finds/search").json()["added"] == 2
+    state["down"] = True
+    a.state.find(every_hours=0, pause=0)
+    assert len(c.get("/api/finds").json()["items"]) == 2, "found a moment ago: nobody looks again that soon"
+    con = sqlite3.connect(tmp_path / "a.db")
+    con.execute("UPDATE finds SET found_at = '2026-01-01T00:00:00+00:00'")
+    con.commit()
+    a.state.find(every_hours=0, pause=0)
+    d = c.get("/api/finds").json()
+    assert [f["id"] for f in d["items"]] == ["li-1000333"] and d["gone"] == 1
+    assert c.post("/api/finds/search").json()["added"] == 0, "and it does not come back as new"
+
+
+def test_a_job_far_from_the_border_town_it_was_found_for_is_left_out(tmp_path):
+    points = {"luxembourg": (49.61, 6.13), "trier": (49.75, 6.64), "mainz": (50.0, 8.27)}
+
+    def geo_get(url, params=None, **kw):
+        hit = points.get(params["q"].split(",")[0])
+        return SimpleNamespace(json=lambda: [{"lat": hit[0], "lon": hit[1]}] if hit else [])
+
+    def fetch(url):
+        if "location=Trier" in url:
+            return card(1, "Data Scientist", "Northwind", "Trier") + card(2, "Data Scientist", "Contoso", "Mainz")
+        return card(3, "Data Scientist", "Fabrikam", "Luxembourg") if "seeMoreJobPostings" in url else ""
+    c = signed_in(create_app(tmp_path / "a.db", fetch=fetch, post=lambda url, body: "{}", wiki_get=None, geo_get=geo_get, env={}))
+    c.put("/api/settings", json={"home": "Luxembourg", "profile": {"roles": "Data Scientist", "where": "Luxembourg", "border": True}})
+    found = {f["id"]: f["distanceKm"] for f in c.post("/api/finds/search").json()["items"]}
+    assert set(found) == {"li-1", "li-3"} and 30 < found["li-1"] < 50

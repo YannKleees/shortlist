@@ -1,5 +1,6 @@
 import json
 import re
+import time
 from urllib.parse import parse_qs, quote, urlparse
 
 import requests
@@ -40,17 +41,35 @@ def canonical_link(url):
     return url.split("#")[0]
 
 
+BUSY = (429, 502, 503, 504)  # "not now": worth one more try a moment later, and only one
+
+
+def _ask(send, sleep=time.sleep):
+    for last in (False, True):
+        try:
+            r = send()
+        except (requests.ConnectionError, requests.Timeout):
+            if last:
+                raise
+            sleep(2)
+            continue
+        if r.status_code in BUSY and not last:
+            wait = r.headers.get("Retry-After", "")
+            sleep(min(int(wait), 10) if wait.isdigit() else 2)  # the site may say how long; never wait longer than ten seconds
+            continue
+        r.raise_for_status()
+        if "charset" not in r.headers.get("content-type", "").lower():
+            r.encoding = "utf-8"  # a page that does not say is UTF-8 today; the old default turns "ü" into "Ã¼"
+        return r.text
+
+
 def fetch(url):
-    r = requests.get(url, headers=HEADERS, timeout=20)
-    r.raise_for_status()
-    return r.text
+    return _ask(lambda: requests.get(url, headers=HEADERS, timeout=20))
 
 
 def post_json(url, body):
     """For the job sites whose public search takes its question as JSON."""
-    r = requests.post(url, json=body, headers=HEADERS, timeout=20)
-    r.raise_for_status()
-    return r.text
+    return _ask(lambda: requests.post(url, json=body, headers=HEADERS, timeout=20))
 
 
 def _clean(text):

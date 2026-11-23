@@ -41,6 +41,16 @@ def find_skills(text):
     return [name for name, p in _COMPILED.items() if p.search(t)]
 
 
+def depth(have, asked, evidence):
+    """How often you used the skills a posting asks for, 0 to 1. A skill counts once for every line of the CV and
+    every project that shows it, up to three times: Python in five projects weighs more than Python in a list."""
+    shown = {}
+    for line in (evidence or "").splitlines():
+        for s in find_skills(line) if len(line) > 20 else ():
+            shown[s] = min(shown.get(s, 0) + 1, 3)
+    return sum(shown.get(s, 1) for s in have) / (3 * len(asked)) if asked else 0.0
+
+
 def gaps(posting, cv, required_languages=(), spoken=()):
     """(have, need): skills the posting names that the CV shows, and the ones it does not, plus missing languages."""
     asked = find_skills(posting)

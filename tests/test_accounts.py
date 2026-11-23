@@ -170,6 +170,8 @@ def test_cv_review_rules_and_claude(tmp_path):
     assert r["score"] >= 80 and r["by"] == "rules"
     weak = cvreview.review("I am motivated and like computers.")
     assert weak["score"] < 40 and weak["fixes"]
+    by_key = lambda rv: {c["key"]: c["ok"] for c in rv["checks"]}
+    assert by_key(r)["degree"] and not by_key(weak)["degree"], "a CV that names no degree is told so"
 
     calls = []
 

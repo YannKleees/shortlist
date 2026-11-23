@@ -81,13 +81,16 @@ def test_haversine_and_cached_geocoding(tmp_path):
 
 def test_a_bare_place_name_is_the_one_nearest_home(tmp_path):
     from types import SimpleNamespace
-    found = {"luxembourg": [("49.6116", "6.1319")], "belval": [("49.2", "-1.1"), ("49.5", "5.95")]}
+    found = {"luxembourg": [("49.6116", "6.1319")], "belval": [("49.2", "-1.1"), ("49.5", "5.95")],
+             "belvaux, luxembourg": [("50.1", "5.2"), ("49.51", "5.93")]}
 
     def get(url, params=None, **kw):
         return SimpleNamespace(json=lambda: [{"lat": a, "lon": b} for a, b in found.get(params["q"], [])][:params["limit"]])
 
     g = geo.Geocoder(sqlite3.connect(tmp_path / "g.db"), get=get, pause=0)
     assert g.distance_km("Luxembourg", "Belval") < 30, "not the Belval in Normandy"
+    assert g.distance_km("Luxembourg", "Belvaux, Luxembourg") < 30, "not the one in the Belgian province of that name"
+    assert g.distance_km("Luxembourg", "Belval Campus") < 30, "a campus is where its town is"
 
 
 def test_explain_says_why():
@@ -96,7 +99,7 @@ def test_explain_says_why():
     parts = {p["key"]: p for p in explain(r)}
     assert parts["distance"]["note"] == "12 km from home." and parts["distance"]["tone"] == "good"
     assert parts["languages"]["points"] == -15 and "Dutch" in parts["languages"]["note"]
-    assert explain({**r, "languages_required": ["Dutch"]}, spoken=["English", "Dutch"])[-1]["tone"] == "good"
+    assert {p["key"]: p for p in explain({**r, "languages_required": ["Dutch"]}, spoken=["English", "Dutch"])}["languages"]["tone"] == "good"
 
 
 def test_shared_jobs_and_evidence():
@@ -150,6 +153,49 @@ def test_check_mail_adds_shared_jobs_and_marks_applications(tmp_path):
 
     c.put("/api/settings", json={"mail_password": "wrong"})
     assert "refused" in c.post("/api/mail/check").json()["message"]
+
+
+ALERT = """Indeed Job Alert
+2 new data scientist jobs (Luxembourg)
+
+Jobs 1-2 of 2 new jobs
+See matching results on Indeed: https://lu.indeed.com/jobs?q=data+scientist&l=Luxembourg
+
+Junior Data Scientist (m/f)
+Northwind S.A. - Luxembourg
+You build forecasting models with the data team…
+Vor 2 Tagen
+https://lu.indeed.com/rc/clk?jk=abc123&from=ja
+
+Consultant DataStage
+Europ IT Services - Luxembourg
+Le consultant intégrera l'équipe Data…
+Vor 1 Tag
+https://lu.indeed.com/pagead/clk/dl?mo=r&ad=-6NYlbfk&xkcb=SoA
+
+Nutzungsbedingungen: https://lu.indeed.com/legal?hl=de
+"""
+
+
+def test_an_indeed_job_alert_in_the_mailbox_goes_to_find(tmp_path):
+    got = mail.indeed_alert(mail.parse_message(1, raw(1, "Indeed <donotreply@jobalert.indeed.com>", ME, "2 Jobs", ALERT)))
+    assert [(f["id"], f["title"], f["company"], f["location"], f["posted"]) for f in got] == [
+        ("indeed-abc123", "Junior Data Scientist (m/f)", "Northwind S.A.", "Luxembourg", "2026-11-01"),
+        (got[1]["id"], "Consultant DataStage", "Europ IT Services", "Luxembourg", "2026-11-02")]
+    assert got[0]["text"].startswith("You build") and got[0]["link"].endswith("jk=abc123&from=ja") and len(got[1]["id"]) == 19
+    assert mail.indeed_alert(mail.parse_message(2, raw(2, "mama@example.com", ME, "look", ALERT))) == [], "only from Indeed itself"
+
+    def fetch(url):
+        raise RuntimeError("blocked")
+    box = FakeImap([(1, False, raw(1, "Indeed <donotreply@jobalert.indeed.com>", ME, "2 Jobs", ALERT))])
+    c = signed_in(create_app(tmp_path / "i.db", fetch=fetch, wiki_get=None, geo_get=None, imap_factory=box))
+    c.put("/api/settings", json={"mail_address": ME, "mail_password": "right", "profile": {"roles": "Data Scientist", "levels": ["junior"]}})
+    assert c.post("/api/mail/check").json()["found"] == 1, "the DataStage consultant is not a job you look for"
+    assert c.get("/api/jobs").json() == [], "an alert is not somebody sending you a job"
+    f = c.get("/api/finds").json()["items"][0]
+    assert (f["id"], f["source"], f["company"], f["read"]) == ("indeed-abc123", "Indeed", "Northwind S.A.", False)
+    assert "Indeed does not let" in c.post("/api/finds/indeed-abc123/read").json()["detail"]
+    assert "found" not in c.post("/api/mail/check").json(), "the same alert is not read twice"
 
 
 def test_settings_home_and_languages_rescore(tmp_path):

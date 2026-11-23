@@ -38,13 +38,13 @@ class Geocoder:
         if self.get is None:
             return None
         # Job locations are towns, so look for a town first: a plain search for "Luxembourg City" finds an embassy in London.
-        plain = re.sub(r"\b(?:city|centre|center|area|region|greater|metropolitan)\b", " ", q)
+        plain = re.sub(r"\b(?:city|centre|center|area|region|greater|metropolitan|campus)\b", " ", q)
         plain = " ".join(plain.replace(" ,", ",").split()).strip(" ,")
         tries = [(q, "settlement")] + ([(plain, "settlement")] if plain and plain != q else []) + [(q, None)]
         point = None
         for query, kind in tries:
             try:
-                hits = self._search(query, kind, 8 if near and "," not in q else 1)
+                hits = self._search(query, kind, 8 if near else 1)  # "Belvaux, Luxembourg" is also a village in Belgium
             except Exception:
                 return None  # offline: try again next time
             if hits:

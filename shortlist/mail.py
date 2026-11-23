@@ -1,12 +1,14 @@
-"""Read a mailbox over IMAP: jobs that people send you, and mails that show you applied or got an answer.
+"""Read a mailbox over IMAP: jobs that people send you, Indeed's job alerts, and mails that show you applied or got an answer.
 
 Only reads. Messages are fetched with BODY.PEEK, so nothing is marked as read, moved or deleted."""
 
 import email
+import hashlib
 import imaplib
 import re
 import unicodedata
 from dataclasses import dataclass
+from datetime import date, timedelta
 from email.header import decode_header, make_header
 from email.policy import default
 from email.utils import getaddresses, parseaddr, parsedate_to_datetime
@@ -165,6 +167,36 @@ def shared_jobs(messages, me=""):
         title = re.sub(rf"^\s*{re.escape(TAG)}\s*[^:]{{0,40}}:\s*", "", msg.subject) if tagged else ""
         for u in links:
             out.append({"link": u, "by": helper_name(msg), "note": note[:500], "title": title, "msgid": msg.msgid, "date": msg.date})
+    return out
+
+
+# Job alerts from Indeed
+
+ALERT_LINK = re.compile(r"https://[a-z.]*indeed\.[a-z.]+/(?:pagead/clk|rc/clk|viewjob)\S*")
+
+
+def indeed_alert(msg):
+    """The jobs in one Indeed job alert mail, as listings for Find. Indeed refuses programs on its site, but the alert
+    it mails you names every job in a block of lines: the title, "company - place", a line of the posting, its age,
+    its link. The words differ per language, the order does not."""
+    if not msg.sender.endswith("indeed.com"):
+        return []
+    out = []
+    for block in re.split(r"\n\s*\n", msg.text.replace("\r", "")):
+        lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+        if len(lines) < 3 or not ALERT_LINK.fullmatch(lines[-1]):
+            continue
+        company, _, place = lines[1].rpartition(" - ")
+        aged = len(lines) > 3 and len(lines[-2]) < 30
+        days = re.search(r"\d+", lines[-2]) if aged else None
+        try:
+            posted = (date.fromisoformat(msg.date) - timedelta(days=int(days[0]) if days else 0)).isoformat()
+        except ValueError:
+            posted = ""
+        key = re.search(r"[?&]jk=(\w+)", lines[-1])
+        out.append({"id": "indeed-" + (key[1] if key else hashlib.sha1(f"{lines[1]}|{lines[0]}".lower().encode()).hexdigest()[:12]),
+                    "title": lines[0], "company": company or place, "location": place if company else "", "link": lines[-1],
+                    "posted": posted, "source": "Indeed", "text": " ".join(lines[2:-2 if aged else -1])})
     return out
 
 

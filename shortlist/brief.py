@@ -4,6 +4,8 @@ Everything here is read from the words of the posting and the CV with plain rule
 import re
 from datetime import date
 
+RULES = "7"  # raise this when the rules that read or score a posting change; stored jobs are then read again at the next start
+
 # Section headings. A heading is a short line; what follows a "tasks" heading, up to the next heading, is the work.
 TASK_HEAD = (r"responsibilit|responsabilit|what you(?:['’]| wi)ll (?:do|be doing|work on)|what you do|ce que vous ferez|"
              r"your (?:role|tasks|missions?|impact|job|day|work)|votre r[oô]le|vos missions|votre mission|ta mission|tes missions|"
@@ -139,13 +141,14 @@ RANK = {"degree": 1, "bachelor": 1, "master": 2, "phd": 3}
 NAME = {"degree": "a university degree", "bachelor": "a Bachelor's", "master": "a Master's", "phd": "a PhD"}
 SHORT = {"bachelor": "BSc", "master": "MSc", "phd": "PhD", "degree": "Degree"}
 LEVELS = [
-    ("phd", r"\bph\.?\s?d\b|doctorate|doctoral"),
+    ("phd", r"\bph\.?\s?d\b(?!\s+(?:candidate|student|position|program|thesis))|doctorate|doctoral(?!\s+(?:researcher|candidate|student))"),
     ("master", r"\bmaster(?:['’]?s)?(?=\s+(?:degree|of\b|in\b|student|level|or\b|thesis|diploma|program|studies)|\s*[/,)])|\bmasters\b|master['’]s|"
-               r"\bm\.?\s?sc\b|bac\s?\+\s?5|\bmba\b|graduate degree|dipl[oô]me d['’]ing[ée]nieur|[ée]cole d['’]ing[ée]nieur|"
-               r"\bmaster\b(?=\s+(?:ou|en|2|\())"),
-    ("bachelor", r"\bbachelor(?:['’]?s)?\b|\bb\.?\s?sc\b|bac\s?\+\s?3|undergraduate degree|\blicence\b"),
+               r"\bm\.?\s?sc\b|bac\s?\+\s?[45]|(?-i:\bM[12]\b)|\bmba\b|graduate degree|dipl[oô]me d['’]ing[ée]nieur|"
+               r"[ée]cole d['’]ing[ée]nieur|\bmaster\b(?=\s+(?:ou|en|2|\())|\bmaster(?:abschluss|studium)"),
+    ("bachelor", r"\bbachelor(?:['’]?s)?\b|\bb\.?\s?sc\b|bac\s?\+\s?3|undergraduate degree|\blicence\b|\bbachelor(?:abschluss|studium)"),
     ("degree", r"university degree|degree in\b|higher education|academic degree|college degree|studies in\b|diploma in\b|"
-               r"abgeschlossenes studium|hochschulabschluss|formation sup[ée]rieure|dipl[oô]m[ée]|\bdipl[oô]me\b|\bdegree\b"),
+               r"abgeschlossenes studium|hochschulabschluss|formation sup[ée]rieure|dipl[oô]m[ée]|\bdipl[oô]me\b|"
+               r"(?:university|college|recent) graduate|(?<!-)\bdegree\b(?![\s-]+(?:of|to which)\b)"),
 ]
 _LEVELS = [(k, re.compile(p, re.I)) for k, p in LEVELS]
 FIELDS = {
@@ -162,20 +165,32 @@ FIELDS = {
 }
 _FIELDS = {k: re.compile(p, re.I) for k, p in FIELDS.items()}
 QUANT = {"Computer science", "Data science", "AI", "Statistics", "Mathematics", "Engineering", "Physics", "Quantitative field"}
-_OPTIONAL = re.compile(r"\bplus\b|asset|advantage|nice to have|bonus|beneficial|desirable|preferred|would be great|atout|von vorteil", re.I)
+# "a plus", not the French "Bac+3 ou plus" (or more).
+_OPTIONAL = re.compile(r"\b(?:a|un|ein|is|be|considered) (?:\w+ )?plus\b|asset|advantage|nice to have|bonus|beneficial|desirable|preferred|"
+                       r"would be great|atout|von vorteil", re.I)
 _RELATED = re.compile(r"related|similar|similaire|equivalent|comparable|or other|ähnlich|[ée]quivalent|vergleichbar", re.I)
 _ENROLLED = re.compile(r"currently|pursuing|enrolled|student|studying|in your (?:final|last|penultimate)|eingeschrieben|[ée]tudiant", re.I)
 
 
+# Job sites often hand over a posting as one long line: bullets sit inside it and sentences are glued ("teams.You").
+_CUT = re.compile(r"[\n;•▪◦■●○]|\s/\s|\s·|·\s|(?<=[.!?])\s+(?=[A-Z])|(?<=[a-zé)][.!?:])(?=[A-ZÀ-Ý][a-zà-ÿ])")
+
+
 def _sentences(text):
-    return [s.strip() for s in re.split(r"[\n;]|\s/\s|(?<=[.!?])\s+(?=[A-Z])", text or "") if s.strip()]
+    return [s.strip() for s in _CUT.split(text or "") if s.strip()]
+
+
+def _around(s, limit=400):
+    """A run of text too long to be one sentence: only the words around each degree it names."""
+    if len(s) <= limit:
+        return [s]
+    spots = sorted({m.start() for _, p in _LEVELS for m in p.finditer(s)})
+    return [s[max(0, i - 100):i + 220].split(" ", 1)[-1].rsplit(" ", 1)[0] for i in spots]
 
 
 def degree_asked(text):
     """The degree a posting asks for: {"level", "fields", "related", "student", "quote"}, or None when it names none."""
-    for s in _sentences(text):
-        if len(s) > 400:
-            continue
+    for s in (part for whole in _sentences(text) for part in _around(whole)):
         hits = []
         for level, p in _LEVELS:
             for m in p.finditer(s):
@@ -195,25 +210,41 @@ def degree_asked(text):
     return None
 
 
+# A degree line names a year or a school. "MSc student looking for..." in a summary is not one.
+_PLACED = re.compile(r"\b(?:19|20)\d{2}\b|universit|hochschule|school|college|institut|[ée]cole", re.I)
+_TOWN = re.compile(r"\s+[A-ZÀ-Ý][\w.'’-]+,\s+[A-ZÀ-Ý][\w .'’-]+$")
+
+
+def _level(line):
+    return next(((level, m) for level, p in _LEVELS[:3] for m in [p.search(line)] if m), None)
+
+
 def degrees(cv, today=None):
     """The degrees on a CV, highest first: [{"level", "field", "done", "year"}]."""
     year_now = (today or date.today()).year
-    out = []
-    for line in (cv or "").splitlines():
-        # A degree line names a year or a school. "MSc student looking for..." in a summary is not one.
-        if len(line) > 300 or not re.search(r"\b(?:19|20)\d{2}\b|universit|hochschule|school|college|institut|[ée]cole", line, re.I):
+    lines = [ln.strip() for ln in (cv or "").splitlines() if ln.strip()]
+    out, used = [], set()
+    for i, line in enumerate(lines):
+        hit = _level(line) if len(line) <= 300 else None
+        if not hit:
             continue
-        for level, p in _LEVELS[:3]:
-            m = p.search(line)
-            if not m:
+        level, m = hit
+        when, alone = line, not _PLACED.search(line)
+        if alone:
+            # Many CVs put the school and the dates on one line and the degree on the line below, or above.
+            near = [k for k in (i - 1, i + 1) if 0 <= k < len(lines) and k not in used and _PLACED.search(lines[k]) and not _level(lines[k])]
+            if m.start() > 3 or not near:
                 continue
-            rest = re.sub(r"^[\s.:,]*(?:degree\s+)?(?:of science\s+)?(?:in\s+)?", "", line[m.end():], flags=re.I)
-            field = re.split(r"\s*[|(\n]|\s+[–—-]\s+|,\s*\d|\s+\d{4}", rest)[0].strip(" .,:")
-            years = [int(y) for y in re.findall(r"\b(20\d{2}|19\d{2})\b", line)]
-            end = max(years) if years else None
-            expected = bool(re.search(r"expected|ongoing|present|current|in progress|laufend|en cours", line, re.I)) or (end or 0) > year_now
-            out.append({"level": level, "field": field[:70], "done": not expected, "year": end})
-            break
+            used.add(near[0])
+            when = lines[near[0]]
+        rest = re.sub(r"^[\s.:,]*(?:degree\s+)?(?:of science\s+)?(?:in\s+)?", "", line[m.end():], flags=re.I)
+        field = re.split(r"\s*[|(\n]|\s+[–—-]\s+|,\s*\d|\s+\d{4}", rest)[0].strip(" .,:")
+        if alone:
+            field = _TOWN.sub("", field)  # "Applied Data Science Utrecht, Netherlands"
+        years = [int(y) for y in re.findall(r"\b(20\d{2}|19\d{2})\b", when)]
+        end = max(years) if years else None
+        expected = bool(re.search(r"expected|ongoing|present|current|in progress|laufend|en cours", when, re.I)) or (end or 0) > year_now
+        out.append({"level": level, "field": field[:70], "done": not expected, "year": end})
     out.sort(key=lambda d: (-RANK[d["level"]], not d["done"]))
     return out
 

@@ -14,12 +14,13 @@ from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import NAME, brief, cvparse, cvreview, db, discover, geo, github, ingest, letters, llm, mail, portfolio
+from . import NAME, boards, brief, cvparse, cvreview, db, discover, geo, github, ingest, insights, letters, llm, mail, portfolio
 from .extract import hours_text, rule_extract
 from .push import Pusher
 from .score import SPOKEN
 from .scoring import score_job
 from .skills import GROUPS as SKILL_GROUPS
+from .skills import find_skills
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 CAMEL = {"work_setup": "workSetup", "next_step": "nextStep", "added_by": "addedBy", "applied_on": "appliedOn",
@@ -83,7 +84,8 @@ LEVELS = ["intern", "junior", "mid", "senior"]
 
 
 def clean_profile(p):
-    """What you are looking for, as saved: job titles, levels, work setup, places to search, years of experience."""
+    """What you are looking for, as saved: job titles, levels, work setup, places to search, years of experience, and
+    the career pages of companies to watch."""
     p = p if isinstance(p, dict) else {}
     words = lambda v: [w.strip()[:60] for w in (v.split(",") if isinstance(v, str) else v or []) if str(w).strip()][:8]
     try:
@@ -92,7 +94,8 @@ def clean_profile(p):
         years = 0
     return {"roles": words(p.get("roles")), "levels": [lv for lv in LEVELS if lv in (p.get("levels") or [])],
             "setup": p.get("setup") if p.get("setup") in ("Hybrid", "Remote", "On site") else "",
-            "where": words(p.get("where"))[:3], "years": years}
+            "where": words(p.get("where"))[:3], "border": bool(p.get("border")), "years": years,
+            "companies": boards.clean_links(p.get("companies"))}
 
 
 def user_api(u):
@@ -133,6 +136,7 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
     evidence = lambda: "\n\n".join(x for x in (cv_text(), github.as_text(projects())) if x)
     spoken = lambda: [s.strip() for s in setting("languages", ", ".join(SPOKEN)).split(",") if s.strip()]
     finds = discover.Finds(con)
+    taste_cache = {}
 
     def profile():
         # What you want, plus the degrees on your CV. Without saved wishes the general weights apply.
@@ -792,7 +796,9 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
             default_follow_up = (date.fromisoformat(fields["applied_on"]) + timedelta(days=FOLLOW_UP_DAYS)).isoformat()
             fields["follow_up"] = fields.get("follow_up") or job["follow_up"] or default_follow_up
         updated = db.update_job(con, jid, fields)
-        if any(k in fields and fields[k] != job[k] for k in ("location", "work_setup", "role", "company")):
+        if fields.get("level") and fields["level"] not in LEVELS:
+            raise HTTPException(422, "Unknown level.")
+        if any(k in fields and fields[k] != job[k] for k in ("location", "work_setup", "role", "company", "level")):
             updated = rescore_one(updated)  # a new place or setup changes distance and fit
         if new_status and new_status != job["status"]:
             kind = "Applied" if new_status == "Applied" else "Status"
@@ -828,18 +834,103 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
         d = {k: f[k] for k in ("id", "title", "company", "location", "link", "source", "posted", "score", "fit")}
         facts = _json(f["facts"], None)
         d.update(read=bool(f["read"]), facts=facts, reasons=_json(f["reasons"], []), workSetup=f["work_setup"] or "",
-                 distanceKm=f["distance_km"], **{k: (facts or {}).get(k) or "" for k in ("type", "hours", "salary")})
+                 distanceKm=f["distance_km"], **{k: (facts or {}).get(k) or "" for k in ("type", "hours", "salary")},
+                 level=(facts or {}).get("level") or "unknown", have=(facts or {}).get("have") or [], need=(facts or {}).get("need") or [])
         return d
+
+    # Your feedback: why you skipped a job, and the companies you do not want to see
+
+    WHY = ("senior", "field", "far", "language", "company")
+    NUDGE = 6  # points a job moves down the list for each reason it shares with jobs you skipped
+
+    def hidden():
+        return _json(setting("hidden_companies"), [])
+
+    def is_hidden(company):
+        return bool(company) and any(discover.same_company(company, h) for h in hidden())
+
+    def lessons():
+        """What your reasons for skipping say about other jobs: the fields, distances, levels and languages you turned down."""
+        out, mine = {"field": {}, "far": [], "years": [], "level": set(), "language": set()}, set(spoken())
+        for f in finds.all():
+            if f["state"] != "skipped" or f["why"] not in WHY:
+                continue
+            facts = _json(f["facts"], {}) or {}
+            if f["why"] == "field":
+                out["field"][facts.get("domain")] = out["field"].get(facts.get("domain"), 0) + 1
+            elif f["why"] == "far" and f["distance_km"] is not None:
+                out["far"].append(f["distance_km"])
+            elif f["why"] == "senior":
+                out["years"] += [facts["years"]] if facts.get("years") else []
+                out["level"] |= {facts.get("level")} & {"mid", "senior"}
+            elif f["why"] == "language":
+                out["language"] |= set(facts.get("languages") or []) - mine
+        return out
+
+    def nudges(f, learned, likely):
+        """Why this job sits lower or higher than its score says: [(points, sentence)]."""
+        facts, out = _json(f["facts"], {}) or {}, []
+        if n := learned["field"].get(facts.get("domain")):
+            out.append((-NUDGE, f"You skipped {n} job{'s' if n > 1 else ''} in this field as the wrong field."))
+        if learned["far"] and f["distance_km"] is not None and f["work_setup"] != "Remote" and f["distance_km"] >= min(learned["far"]):
+            out.append((-NUDGE, f"You skipped a job {int(min(learned['far']))} km away as too far."))
+        if (learned["years"] and (facts.get("years") or 0) >= min(learned["years"])) or facts.get("level") in learned["level"]:
+            out.append((-NUDGE, "You skipped jobs like it as too senior."))
+        if asks := sorted(set(facts.get("languages") or []) & learned["language"]):
+            out.append((-NUDGE, f"You skipped jobs asking for {' and '.join(asks)}."))
+        lean = round((likely - 50) / 10) if likely is not None and f["read"] else 0
+        if abs(lean) >= 2:
+            out.append((lean, "Like the jobs you saved." if lean > 0 else "Like the jobs you skipped."))
+        return out
+
+    def taste():
+        """The model of your choices, fitted again only when you saved or skipped something since."""
+        liked = [j for j in db.list_jobs(con) if len(j.get("posting_text") or "") >= insights.TWIN_TEXT]
+        passed = [f for f in finds.all() if f["state"] == "skipped" and len(f["text"] or "") >= insights.TWIN_TEXT]
+        sig = (tuple(j["id"] for j in liked), tuple(f["id"] for f in passed))
+        if taste_cache.get("sig") != sig:
+            taste_cache.update(sig=sig, model=insights.Taste([insights.Taste.doc(j.get("role"), j["posting_text"]) for j in liked],
+                                                             [insights.Taste.doc(f["title"], f["text"]) for f in passed]))
+        return taste_cache["model"]
+
+    def fold_twins():
+        """One posting on two sites under two names is one job: the copy that says less goes, and is remembered so it
+        does not come back. Two employers with the same words stay two jobs. Returns {id of the copy: what stays}."""
+        by = {f["id"]: f for f in finds.all() if f["state"] != "twin"}
+        jobs = {f"job:{j['id']}": {"title": j.get("role") or "", "company": j.get("company") or "", "source": "your jobs"} for j in db.list_jobs(con)}
+        docs = [(i, f["text"]) for i, f in by.items()] + [(f"job:{j['id']}", j.get("posting_text") or "") for j in db.list_jobs(con)]
+        gone = {}
+        for a, b, _ in insights.twins(docs):
+            if a in gone or b in gone or not discover.same_company((by.get(a) or jobs[a])["company"], (by.get(b) or jobs[b])["company"]):
+                continue
+            fresh = [i for i in (a, b) if i in by and by[i]["state"] == "new"]
+            if not fresh:
+                continue
+            # Between two new ones, the one with a company name and the better score stays.
+            lose = min(fresh, key=lambda i: (bool(by[i]["company"]), by[i]["score"] or 0)) if len(fresh) == 2 else fresh[0]
+            keep = b if lose == a else a
+            finds.update(lose, {"state": "twin"})
+            gone[lose] = by.get(keep) or jobs[keep]
+        return gone
 
     def finds_api(**extra):
         p = profile()
-        return {"items": [find_api(f) for f in finds.new()], "at": setting("finds_at"), "ready": bool(p["roles"]),
-                "roles": p["roles"], "where": p["where"], "sources": _json(setting("finds_sources"), {}), **extra}
+        new = finds.new()
+        likely = dict(zip([f["id"] for f in new], taste().scores([insights.Taste.doc(f["title"], f["text"]) for f in new]), strict=True))
+        learned, items = lessons(), []
+        for f in new:
+            moved = nudges(f, learned, likely[f["id"]])
+            items.append({**find_api(f), "taste": likely[f["id"]], "rank": (f["score"] or 0) + sum(n for n, _ in moved), "moved": [s for _, s in moved]})
+        items.sort(key=lambda x: (x["rank"], x["posted"] or ""), reverse=True)  # best first, the newer one of two equals first
+        return {"items": items, "at": setting("finds_at"), "ready": bool(p["roles"]), "hidden": hidden(),
+                "roles": p["roles"], "where": p["where"], "sources": _json(setting("finds_sources"), {}),
+                "gone": sum(1 for f in finds.all() if f["state"] == "gone"), **extra}
 
     def score_find(f, text=""):
-        s = scored({"company": f["company"], "role": f["title"], "location": f["location"], "posting_text": text})
-        # What the filter on Find needs comes from the text too: the kind of job, the hours and the pay.
-        facts = {**json.loads(s["facts"]), "type": (s.get("type") or "") if text else "", "hours": hours_text(text), "salary": s.get("salary") or ""}
+        s = scored({"company": f["company"], "role": f["title"], "location": f["location"], "posting_text": text, "level": f.get("level") or ""})
+        # What the filter on Find needs comes from the text too: the kind of job, the hours, the pay and the skills.
+        facts = {**json.loads(s["facts"]), "type": (s.get("type") or "") if text else "", "hours": hours_text(text), "salary": s.get("salary") or "",
+                 "have": json.loads(s["skills"]) if text else [], "need": json.loads(s["needs"]) if text else []}
         return {"score": s["score"], "fit": s["fit"], "facts": json.dumps(facts), "reasons": s["reasons"],
                 "work_setup": s.get("work_setup") or "", "distance_km": s.get("distance_km")}
 
@@ -873,22 +964,61 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
         """Ask the job sites and keep what is new. Returns the ids that were added and how many listings came back."""
         report = {}
         found = discover.search(p, fetch=fetch, post=post, report=report)
+        added = keep(found, p)
+        db.set_setting(con, "finds_at", db.now())
+        db.set_setting(con, "finds_sources", json.dumps(report))
+        copies = fold_twins()
+        added = [i for i in added if i not in copies]
+        return added, len(found)
+
+    def keep(found, p):
+        """Store the listings that are new and return their ids."""
         added, seen = [], finds.seen()
         no_senior = bool(p["levels"]) and "senior" not in p["levels"]
         for f in found:
             if no_senior and rule_extract("", f["title"])["seniority"] == "senior":
                 continue  # "Senior Data Analyst" when you asked for junior roles
-            if (finds.known(f["id"]) or seen.has(f["company"], f["title"])
+            if (is_hidden(f["company"]) or finds.known(f["id"]) or seen.has(f["company"], f["title"])
                     or db.find_job(con, f["company"], f["title"], ingest.canonical_link(f["link"]))):
                 continue  # seen before, here or on another site, or already among your jobs
-            seen.add(f["company"], f["title"])
             text = (f.get("text") or "")[:20000]
             ready = len(text) >= discover.READY_TEXT  # some sites hand over the whole posting with the result
-            finds.add({**f, **score_find(f, text if ready else ""), "text": text if ready else "", "read": int(ready)})
+            s = score_find(f, text if ready else "")
+            if f.get("near") and (s["distance_km"] or 0) > discover.NEAR_KM:
+                continue  # asked for jobs around Trier, got one in Mainz
+            seen.add(f["company"], f["title"])
+            finds.add({**f, **s, "text": text if ready else "", "read": int(ready)})
             added.append(f["id"])
-        db.set_setting(con, "finds_at", db.now())
-        db.set_setting(con, "finds_sources", json.dumps(report))
-        return added, len(found)
+        return added
+
+    def sweep(limit=10, days=7, pause=1.0):
+        """Look at the pages of the open finds nobody has checked for a week, a few at a time, and take out the ones
+        whose posting was taken down. Returns how many went."""
+        went = 0
+        for f in finds.stale((datetime.fromisoformat(db.now()) - timedelta(days=days)).isoformat(), limit):
+            closed = discover.gone(f, fetch=fetch)
+            finds.update(f["id"], {"checked_at": db.now(), **({"state": "gone"} if closed else {})})
+            went += closed
+            time.sleep(pause)
+        return went
+
+    @app.post("/api/finds/import")
+    def import_finds(payload: dict = Body(...)):
+        # Listings from a site the app cannot read itself, such as Indeed, handed in from outside. They are treated like
+        # the results of a search: nothing you have seen before comes back.
+        found = []
+        for x in payload.get("items") or []:
+            title, link = str(x.get("title") or "").strip(), str(x.get("link") or "").strip()
+            if not title or not link.startswith("http"):
+                raise HTTPException(422, "Every listing needs a title and a link.")
+            source = str(x.get("source") or "").strip() or ingest.detect_source(link)
+            found.append(discover._find(source.lower(), x.get("id") or link.rstrip("/").split("/")[-1], discover.clean_title(title),
+                                        str(x.get("company") or "").strip(), str(x.get("location") or "").strip(), link,
+                                        discover._day(x.get("posted")), source, str(x.get("text") or "")))
+        with find_lock:
+            added = keep(found, profile())
+            copies = fold_twins()
+        return finds_api(added=len([i for i in added if i not in copies]), found=len(found))
 
     def auto_find(every_hours=12, read=6, pause=1.0):
         """Search without being asked, twice a day while the app runs, and tell the owner's phone when something fits.
@@ -910,12 +1040,9 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
                 except Exception:
                     pass
                 time.sleep(pause)
-            good = [f for f in finds.new() if f["id"] in added and f["read"] and f["fit"] in ("Top pick", "Good")]
-            if good:
-                names = ", ".join(f"{f['title']}{' at ' + f['company'] if f['company'] else ''} ({f['score']})" for f in good[:3])
-                owners_notify(f"{len(good)} new job{'s' if len(good) > 1 else ''} that fit{'' if len(good) > 1 else 's'} you", names[:180],
-                              url="/#/find", tag="finds", kind="find")
-            return good
+            fold_twins()
+            sweep(pause=pause)
+            return [f for f in finds.new() if f["id"] in added and f["read"] and f["fit"] in ("Top pick", "Good")]
         finally:
             find_lock.release()
 
@@ -926,6 +1053,8 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
         # Open the posting itself, so the score, the years asked and the degree come from the full text.
         f = find_or_404(fid)
         if not f["read"]:
+            if f["source"] == "Indeed":
+                raise HTTPException(502, "Indeed does not let the app open its pages. Open the job, save it here and paste the text.")
             try:
                 text = discover.read(f, fetch=fetch)
             except Exception:
@@ -933,7 +1062,29 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
             if not text:
                 raise HTTPException(502, "The posting could not be read right now.")
             f = finds.update(fid, {**score_find(f, text), "text": text[:20000], "read": 1})
+            if same := fold_twins().get(fid):  # now that its text is known: it is a job you have seen under another name
+                return {**find_api(f), "same": f"{same['title']}{' at ' + same['company'] if same['company'] else ''} ({same['source']})"}
         return find_api(f)
+
+    # The market: everything that was found, read as one set of data
+
+    @app.get("/api/market")
+    def get_market():
+        rows = [{"title": j.get("role") or "", "text": j.get("posting_text") or "", "source": j.get("source") or "", "score": j.get("score"),
+                 "state": "saved"} for j in db.list_jobs(con)]
+        rows += [{k: f[k] for k in ("title", "text", "source", "score", "state")} for f in finds.all() if f["state"] in ("new", "skipped")]
+        sent = {}
+        for j in db.list_jobs(con):
+            if j["applied_on"]:
+                kind = {"intern": "Internships", "junior": "Junior jobs", "mid": "Mid level jobs", "senior": "Senior jobs"}.get(
+                    (_json(j["facts"], {}) or {}).get("level"), "Other jobs")
+                row = sent.setdefault(kind, {"kind": kind, "applied": 0, "answered": 0, "interviews": 0, "no": 0})
+                row["applied"] += 1
+                row["answered"] += bool(j["replied_on"])
+                row["interviews"] += j["status"] in ("Interview", "Accepted")
+                row["no"] += j["status"] == "Rejected"
+        return {**insights.market(rows, mine=find_skills(evidence()), spoken=spoken()), "taste": taste().api(), "answers": list(sent.values()),
+                "folded": sum(1 for f in finds.all() if f["state"] == "twin"), "hasCv": bool(cv_text())}
 
     @app.post("/api/finds/{fid}/save")
     def save_find(fid: str):
@@ -946,9 +1097,45 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
 
     @app.post("/api/finds/{fid}/skip")
     def skip_find(fid: str, payload: dict = Body(default={})):
-        find_or_404(fid)
-        finds.update(fid, {"state": "new" if payload.get("undo") else "skipped"})
-        return {"id": fid}
+        # Skip a job, or say afterwards why you skipped it: the reason moves jobs like it down the list.
+        f = find_or_404(fid)
+        why = payload.get("why") if payload.get("why") in WHY else ""
+        finds.update(fid, {"state": "new", "why": ""} if payload.get("undo") else {"state": "skipped", "why": why or f["why"] or ""})
+        gone = hide(f["company"], True) if why == "company" and f["company"] else []
+        return {"id": fid, "gone": gone}
+
+    def hide(company, on):
+        """Put a company on the list of those you do not want to see, or take it off. Returns the finds that left."""
+        names = [h for h in hidden() if not discover.same_company(h, company)] + ([company] if on else [])
+        db.set_setting(con, "hidden_companies", json.dumps(names))
+        gone = [f["id"] for f in finds.new() if on and discover.same_company(f["company"], company)]
+        for fid in gone:
+            finds.update(fid, {"state": "skipped", "why": "company"})
+        return gone
+
+    @app.post("/api/finds/hidden")
+    def hide_company(payload: dict = Body(...)):
+        company = str(payload.get("company") or "").strip()[:80]
+        if not company:
+            raise HTTPException(422, "Which company?")
+        hide(company, payload.get("hide", True) is not False)
+        return finds_api()
+
+    @app.post("/api/finds/{fid}/level")
+    def level_find(fid: str, payload: dict = Body(...)):
+        # Sift read the level wrong: you say what it is, and the score follows.
+        f = find_or_404(fid)
+        if payload.get("level") not in LEVELS:
+            raise HTTPException(422, "Unknown level.")
+        f = finds.update(fid, {"level": payload["level"]})
+        return find_api(finds.update(fid, score_find(f, f["text"] or "")))
+
+    @app.get("/api/finds/match")
+    def match_finds(q: str = ""):
+        # The finds whose title, company, place or posting holds every word of `q`.
+        words = discover._fold(q).split()[:8]
+        return {"ids": [f["id"] for f in finds.new()
+                        if words and all(w in discover._fold(f"{f['title']} {f['company']} {f['location']} {f['text']}") for w in words)]}
 
     # Mail: jobs people send you, and what happened with your applications
 
@@ -996,7 +1183,14 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
         try:
             with mail.Mailbox(addr, pw, host=setting("mail_host", "imap.gmail.com"), factory=imap_factory) as box:
                 msgs = box.new_in_inbox(int(setting("mail_last_uid", "0") or 0))
-                for item in mail.shared_jobs(msgs, addr):
+                # An Indeed job alert is a search result that came by mail: its jobs go to Find, not among your jobs.
+                alerts, p = {m.msgid: mail.indeed_alert(m) for m in msgs}, profile()
+                found = [f for got in alerts.values() for f in got if discover.relevant(f["title"], p)]
+                if found:
+                    with find_lock:
+                        result["found"] = len(keep(found, p))
+                        fold_twins()
+                for item in mail.shared_jobs([m for m in msgs if not alerts[m.msgid]], addr):
                     job, outcome = add_from_link(item["link"], text=item["title"], added_by=item["by"], note=item["note"], day=item["date"])
                     if outcome == "added":
                         result["added"] += 1
@@ -1042,8 +1236,14 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
             parts.append(f"{len(due)} follow up{'s' if len(due) > 1 else ''} due ({', '.join(j['company'] for j in due[:3])})")
         if close:
             parts.append(f"{len(close)} deadline{'s' if len(close) > 1 else ''} in two days ({', '.join(j['company'] for j in close[:3])})")
+        since = (date.fromisoformat(today) - timedelta(days=1)).isoformat()
+        fresh = [f for f in finds.new() if f["found_at"][:10] >= since and f["read"] and f["fit"] in ("Top pick", "Good")]
+        if fresh:  # finds.new() has the best first
+            names = ", ".join(f"{f['title']}{' at ' + f['company'] if f['company'] else ''} ({f['score']})" for f in fresh[:3])
+            parts.append(f"{len(fresh)} new job{'s' if len(fresh) > 1 else ''} that fit{'' if len(fresh) > 1 else 's'} you: {names}"[:200])
         if parts:
-            owners_notify("Today in your job search", ". ".join(parts) + ".", url="/#/calendar", tag="daily", kind="daily")
+            owners_notify("Today in your job search", ". ".join(parts) + ".", url="/#/find" if fresh and len(parts) == 1 else "/#/calendar",
+                          tag="daily", kind="daily")
         return parts
 
     # The calendar: everything that happened or is planned, one entry per job, day and kind.
@@ -1297,9 +1497,15 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
         return JSONResponse(body, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     app.mount("/", NoCacheStatic(directory=WEB, html=True), name="web")
+    fold_twins()  # finds from before the app could tell two copies of one posting apart
     for f in finds.new():  # finds that were read before the filter existed get their kind, hours and pay now
         if f["read"] and '"hours"' not in (f["facts"] or ""):
             finds.update(f["id"], score_find(f, f["text"] or ""))
+    if setting("facts_rules") != brief.RULES:  # the rules that read a posting changed, so the stored ones are read again
+        rescore_all()
+        if db.get_cv(con) and _json(setting("cv_review"), {}).get("by") == "rules":
+            run_review()
+        db.set_setting(con, "facts_rules", brief.RULES)
     return app
 
 

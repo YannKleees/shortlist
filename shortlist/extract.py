@@ -61,6 +61,11 @@ def validate(d):
 
 
 INTERN = r"\bintern(ship)?\b|\bstage\b|praktikum|trainee|working student|werkstudent"
+# In the text the posting has to say that it is an internship itself: "at any stage", "supporting trainees" or a
+# job site's own "post an internship" link do not make a job one.
+INTERN_TEXT = (r"\b(?:this|the|our|your|an) internship\b|\binternship (?:contract|agreement|position|offer|allowance|duration|period)|"
+               r"\bas an? intern\b|\b(?:the|our) intern\b|convention de stage|\bstagiaire\b|\bstage de \d|praktikum|praktikant|"
+               r"working student|werkstudent|\btrainee(?:ship)? (?:program|position|contract)")
 JUNIOR = r"\bjunior\b|graduate|entry[- ]level"
 # In a title any of these words means a senior role. In the posting text, "senior" only counts when it names the role
 # itself, so "mentoring from senior data scientists" does not make an internship senior.
@@ -71,7 +76,7 @@ DOMAIN_RULES = [
     ("ml_engineering", r"(machine learning|\bml\b|\bai\b|mlops) engineer"),
     ("data_science", r"machine learning|\bnlp\b|deep learning|computer vision"),
     ("data_engineering", r"data engineer|\betl\b|\bspark\b"),
-    ("analytics", r"analyst|analytics|power bi|\bbi\b|reporting"),
+    ("analytics", r"analyst|analytics|power bi|\bbi\b|business intelligence|reporting"),
 ]
 YEARS = re.compile(r"(?<![\d.,])(\d{1,2})\s*(?:\+|(?:-|–|to|à|et|bis|and|or)\s*\d{1,2})?\s*\+?\s*(?:years?|yrs|ans|années|jahre)\b")
 EXPERIENCE = re.compile(r"experience|expérience|erfahrung|track record|background in|worked|working in", re.I)
@@ -118,13 +123,13 @@ def rule_extract(text, title=""):
     ti = (title or "").lower()
     has = lambda p: re.search(p, t) is not None
 
-    if ti and re.search(INTERN, ti):
+    if re.search(INTERN, ti or t.strip().split("\n")[0][:120]):  # pasted without a title: its first line is one
         sen = "intern"
     elif ti and re.search(SENIOR_TITLE, ti):
         sen = "senior"
     elif ti and re.search(JUNIOR, ti):
         sen = "junior"
-    elif has(INTERN):
+    elif has(INTERN_TEXT):
         sen = "intern"
     elif has(SENIOR_TEXT):
         sen = "senior"
@@ -175,26 +180,29 @@ def llm_extract(text, cv, client=None, model=DEFAULT_MODEL):
     return validate(block.input)
 
 
-_AMOUNT = r"\d{1,3}(?:[.,   ]\d{3})*(?:[.,]\d{1,2})?\s?[kK]?"
+_AMOUNT = r"(?:\d{1,3}(?:[.,   ]\d{3})+|\d+)(?:[.,]\d{1,2})?\s?[kK]?"
 _CUR = r"(?:€|eur\b|euros?\b)"
+_PRICED = rf"(?:{_CUR}\s?{_AMOUNT}(?:\s?{_CUR})?|{_AMOUNT}\s?{_CUR})"
+_TO = r"\s?(?:-|–|to|bis|à|and|und|et)\s?"
 SALARY = re.compile(
-    rf"(?:{_CUR}\s?{_AMOUNT}|{_AMOUNT}\s?{_CUR})"
-    rf"(?:\s?(?:-|–|to|bis|à)\s?(?:{_CUR}\s?)?{_AMOUNT}(?:\s?{_CUR})?)?"
+    rf"(?<![\d.,])(?:{_AMOUNT}{_TO})?{_PRICED}(?:{_TO}(?:{_PRICED}|{_AMOUNT}))?"
     r"(?:\s?(?:gross|brutto|brut)\b)?"
-    r"(?:\s?(?:per|/|a|an|par|pro)?\s?(?:month|year|annum|hour|mois|an|année|monat|jahr|stunde|monthly|yearly|annually)\b)?"
+    r"(?:\s?(?:per|/|a|an|par|pro)?\s?(?:month|year|annum|hour|mois|an|année|monat|jahr|stunde|monthly|yearly|annually|annuel|mensuel)\b)?"
     r"(?:\s?(?:gross|brutto|brut)\b)?",
     re.I,
 )
 NOT_PAY = re.compile(r"^\s*(?:million|billion|bn|mio|mrd|m\b|revenue|turnover|budget)", re.I)
+NOT_PAY_BEFORE = re.compile(r"voucher|lunch|meal|ch[eè]que|ticket|repas|essen|revenue|turnover|chiffre d'affaires|umsatz|fund|invest", re.I)
 
 
 def salary_text(text):
     # The pay as the posting states it, for example "€1,500 - 2,000 per month", or "" when it says nothing.
     for m in SALARY.finditer(text or ""):
-        if NOT_PAY.match(text[m.end():m.end() + 12]) or not re.search(r"\d", m.group(0)):
+        if NOT_PAY.match(text[m.end():m.end() + 12]) or NOT_PAY_BEFORE.search(text[max(0, m.start() - 40):m.start()]):
             continue
-        digits = re.sub(r"\D", "", m.group(0).split("-")[0].split("–")[0])
-        if digits and int(digits[:7]) < 8 and "k" not in m.group(0).lower():
+        first = re.search(r"\d[\d.,   ]*", m.group(0))[0].strip()
+        value = float(re.sub(r"[.,   ](?=\d{3}(?!\d))", "", first).replace(",", ".").rstrip(".") or 0)
+        if value < 100 and not re.search(r"\d\s?k|hour|stunde", m.group(0), re.I):
             continue  # "€5 voucher" and similar small numbers are not a salary
         return " ".join(m.group(0).split())[:60]
     return ""

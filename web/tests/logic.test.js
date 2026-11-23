@@ -149,3 +149,17 @@ test("nextAction names the one thing to do", () => {
   assert.equal(nextAction({ status: "Applied", cvSent: 1, followUp: "2026-11-01" }, TODAY).text, "Follow up today");
   assert.equal(nextAction({ status: "Applied", cvSent: 1, followUp: "2026-12-01" }, TODAY).text, "Waiting");
 });
+
+import { parseSearch } from "../logic.js";
+
+test("parseSearch turns a sentence into filter choices and leaves the rest as words", () => {
+  const known = { sites: ["LinkedIn", "jobs.lu"], skills: ["Python", "Power BI", "R"] };
+  assert.deepEqual(parseSearch("remote python internship within 20 km this week", known),
+    { filter: { km: 25, age: 7, setup: ["Remote"], type: ["Internship"], skill: ["Python"] }, words: [] });
+  assert.deepEqual(parseSearch("Junior jobs on LinkedIn from 45k with Power BI at Deloitte", known),
+    { filter: { pay: 40000, level: ["Junior"], site: ["LinkedIn"], skill: ["Power BI"] }, words: ["on", "deloitte"] });
+  assert.deepEqual(parseSearch("pricing 70+", known), { filter: { fit: 70 }, words: ["pricing"] });
+  assert.deepEqual(parseSearch("hybrid or remote, full time, last 3 days"), { filter: { age: 3, setup: ["Remote", "Hybrid"], hours: ["Full time"] }, words: [] });
+  assert.deepEqual(parseSearch("fit over 60 last 14 days"), { filter: { fit: 60, age: 14 }, words: [] });
+  assert.deepEqual(parseSearch("  "), { filter: {}, words: [] });
+});

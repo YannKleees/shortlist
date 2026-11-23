@@ -1,6 +1,6 @@
 // Sift: one page app. Routes live in the hash: #/, #/find, #/calendar, #/mail, #/me/<part>, #/settings/<part>, #/job/<id>,
 // #/job/<id>/letter, #/join/<token>.
-import { STATUSES, RELATIONS, GROUPS, WORK_SETUPS, sortJobs, isFollowUpDue, todayISO, addDays, searchJobs, nextAction, payPerYear } from "./logic.js";
+import { STATUSES, RELATIONS, GROUPS, WORK_SETUPS, sortJobs, isFollowUpDue, todayISO, addDays, searchJobs, nextAction, payPerYear, parseSearch } from "./logic.js";
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -138,7 +138,7 @@ const wide = () => matchMedia("(min-width: 860px)").matches;
 function setDirection(r) {
   // On a phone a part of Settings is a screen of its own, one step deeper. On a wide screen it sits beside the list.
   const part = (r.name === "settings" || r.name === "you") && r.id && !wide();
-  const now = { depth: r.name === "job" ? (r.sub === "letter" ? 2 : 1) : part ? 1 : 0, tab: TAB_ORDER[r.name] ?? 0 };
+  const now = { depth: r.name === "job" ? (r.sub === "letter" ? 2 : 1) : part || (r.name === "find" && r.id) ? 1 : 0, tab: TAB_ORDER[r.name] ?? 0 };
   const was = state.place || now;
   document.documentElement.dataset.nav = now.depth > was.depth ? "forward" : now.depth < was.depth ? "back"
     : now.tab > was.tab ? "right" : now.tab < was.tab ? "left" : "fade";
@@ -164,6 +164,7 @@ async function route() {
   if (r.name === "job" && r.sub === "letter" && isOwner()) return renderLetter(r.id);
   if (r.name === "job") return showJob(r.id);
   // The update itself is synchronous (a skeleton first), so the transition never waits on the network.
+  if (r.name === "find" && r.id === "market" && isOwner()) return transition(() => { renderMarket(); });
   if (r.name === "find" && isOwner()) return transition(() => { renderFind(); });
   if (r.name === "calendar") return transition(() => { renderCalendar(); });
   if ((r.name === "mail" || r.name === "inbox") && isOwner()) return transition(() => { renderInbox(); });
@@ -174,11 +175,13 @@ async function route() {
 addEventListener("hashchange", route);
 const go = hash => { if (location.hash !== hash) location.hash = hash; else route(); };
 
-const SIEVE = `<svg class="sieve" viewBox="0 0 120 104" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-  <path d="M30 22.5 78 43M44 17.5 96 37M24 36l40-19M42 44.5 86 20.5M62 46l36-18" stroke-width="1" opacity=".4"/>
-  <ellipse cx="60" cy="30" rx="44" ry="16"/><path d="M16 30v14c0 8.8 19.7 16 44 16s44-7.2 44-16V30"/>
-  <rect class="sieve-kept" x="53" y="21" width="13" height="9" rx="1.5"/>
-  <g class="sieve-fall"><circle cx="46" cy="76" r="2"/><circle cx="62" cy="80" r="2"/><circle cx="77" cy="75" r="2"/></g></svg>`;
+const SIEVE = `<svg class="sieve" viewBox="0 0 160 136" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <clipPath id="sieve-rim"><ellipse cx="80" cy="38" rx="58" ry="20"/></clipPath>
+  <g class="sieve-mesh" clip-path="url(#sieve-rim)" stroke-width="1"><path d="M-10 26 110 86M10 6l120 60M30-4l120 60M50-14l120 60M170 26 50 86M150 6 30 66M130-4 10 56M110-14-10 46"/></g>
+  <ellipse cx="80" cy="38" rx="58" ry="20"/><path d="M22 38v16c0 11 26 20 58 20s58-9 58-20V38"/>
+  <rect class="sieve-kept" x="71" y="29" width="18" height="12" rx="2"/>
+  <g class="sieve-fall"><circle cx="60" cy="100" r="2.2"/><circle cx="82" cy="104" r="2.2"/><circle cx="101" cy="98" r="2.2"/></g>
+  <ellipse class="sieve-floor" cx="80" cy="128" rx="30" ry="4" stroke-width="1" stroke-dasharray="2 5"/></svg>`;
 
 // The frame around every screen
 
@@ -227,7 +230,7 @@ function frame(active, body) {
   main.innerHTML = body;
   $("main.screen", root).replaceWith(main);
   // For the owner Settings is reached from Profile, so Profile stays marked while they are in it.
-  const on = active === "you" && isOwner() ? "me" : active;
+  const on = active === "you" && isOwner() ? "me" : active === "market" ? "find" : active;
   $$("[data-nav]", root).forEach(a => a.dataset.nav === on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   placePill();
   const dir = document.documentElement.dataset.nav;
@@ -602,6 +605,7 @@ const MAIL_FILTERS = [["all", "All", () => true], ["reply", "Replies", m => m.ki
   ["interview", "Interviews", m => m.kind === "interview"], ["rejection", "Rejections", m => m.kind === "rejection"], ["sent", "You wrote", m => m.kind === "sent"]];
 
 async function renderInbox() {
+  if (!state.status) await loadStatus().catch(() => {});  // opened first: without this it would offer to connect a connected mailbox
   const ready = state.status?.mail?.ready;
   frame("inbox", `<div class="screen-head" style="display:flex;align-items:end;justify-content:space-between;gap:12px">
       <div><h1 class="title-xl">Mail</h1></div>
@@ -773,10 +777,11 @@ async function loadStatus() { state.status = await api("/api/status"); paintFind
 
 // Find: jobs Sift looked up for the titles and places you asked for. Open one to see what it is, then save or skip it.
 
+const onFind = () => { const r = parseRoute(); return r.name === "find" && !r.id; };
 async function renderFind() {
   if (state.screen !== "find") frame("find", `<header class="screen-head"><h1 class="title-xl">Find</h1></header>${'<div class="skeleton"></div>'.repeat(4)}`);
-  try { state.finds = await api("/api/finds"); } catch (ex) { toast(ex.message); return; }
-  if (parseRoute().name !== "find") return;
+  try { state.finds = await api("/api/finds"); await matchWords(); } catch (ex) { toast(ex.message); return; }
+  if (!onFind()) return;
   paintFind();
   const stale = !state.finds.at || Date.now() - new Date(state.finds.at) > 12 * 3600e3;
   if (state.finds.ready && stale) searchFinds(); else readAhead();
@@ -785,7 +790,7 @@ async function renderFind() {
 const findMeta = f => {
   const x = f.facts || {};
   return [place(f), ago(f.posted), f.read && x.years ? `asks ${x.years} ${x.years === 1 ? "year" : "years"}` : "",
-    f.read && f.workSetup && f.workSetup !== "Unknown" ? f.workSetup : "", f.hours, f.salary, f.source ? `on ${f.source}` : ""].filter(Boolean).map(esc).join(" · ");
+    f.read && f.workSetup && f.workSetup !== "Unknown" ? f.workSetup : "", f.hours, f.salary, f.source ? `on ${f.source}` : "", f.rank > f.score ? "moved up" : f.rank < f.score ? "moved down" : ""].filter(Boolean).map(esc).join(" · ");
 };
 
 function findRow(f, i = 0) {
@@ -801,53 +806,137 @@ function findRow(f, i = 0) {
 
 function findBody(f) {
   const x = f.facts || {};
-  const rows = (f.reasons || []).filter(r => ["field", "level", "experience", "degree", "languages", "distance"].includes(r.key));
+  const rows = (f.reasons || []).filter(r => ["field", "level", "experience", "cv", "degree", "languages", "distance", "pay"].includes(r.key));
   return `${f.read ? "" : `<p class="small muted">The posting could not be read, so this is a guess from the title.</p>`}
     ${x.tasks?.length ? `<h3 class="label">What you would do</h3><ul class="tasks">${x.tasks.slice(0, 4).map(t => `<li>${esc(t)}</li>`).join("")}</ul>` : ""}
     ${x.mix?.length ? `<h3 class="label">What kind of work it is</h3>${mixBar(x.mix)}` : ""}
-    ${rows.length ? `<h3 class="label">How it fits you</h3><ul class="spec">${rows.map(specRow).join("")}</ul>` : ""}
+    ${rows.length ? `<h3 class="label">How it fits you</h3><ul class="spec">${rows.map(r => specRow(r, x)).join("")}</ul>` : ""}
+    ${(f.moved || []).map(m => `<p class="small muted moved">${f.rank < f.score ? "Moved down" : "Moved up"}: ${esc(m)}</p>`).join("")}
+    ${levelFix(f.level)}
     <div class="row-actions"><button class="btn btn-primary" type="button" data-save>${icon("plus")}Save to my jobs</button>
       <button class="btn btn-secondary" type="button" data-skip>Not for me</button>
+      <button class="btn btn-quiet" type="button" data-compare>Compare</button>
       <a class="btn btn-quiet" href="${esc(f.link)}" target="_blank" rel="noopener">${icon("open")}Posting</a></div>`;
 }
+
+// Feedback. When Sift read the level wrong you say what it is; when you skip a job you can say why, and jobs like it
+// move down the list.
+const LEVELS = [["intern", "Internship"], ["junior", "Junior"], ["mid", "Mid"], ["senior", "Senior"]];
+const levelFix = now => `<details class="fix"><summary class="small muted">Level wrong?</summary>
+  <div class="fchips">${LEVELS.map(([k, l]) => `<button class="fchip" type="button" data-level="${k}" aria-pressed="${k === now}">${l}</button>`).join("")}</div></details>`;
+const WHY = [["senior", "Too senior", () => true, () => "Jobs like it move down."],
+  ["field", "Wrong field", () => true, () => "Jobs in this field move down."],
+  ["far", "Too far", f => f.distanceKm != null, f => `Jobs ${Math.round(f.distanceKm)} km away or more move down.`],
+  ["language", "Language", f => f.facts?.languages?.length, () => "Jobs asking for that language move down."],
+  ["company", "This company", f => f.company, f => `${f.company} stays hidden.`],
+  ["", "Other reason", () => true, () => "It will not come back."]];
+const whyHtml = f => `<div class="why"><p class="small muted">Why not? Jobs like it then move down.</p>
+  <div class="fchips">${WHY.filter(w => w[2](f)).map(([k, l]) => `<button class="fchip" type="button" data-why="${k}">${l}</button>`).join("")}</div></div>`;
+
+// Two jobs side by side: every row of "How it fits you", then the skills.
+const comparable = j => ({ id: j.id, title: j.title || j.role, company: j.company, score: j.score, reasons: j.reasons || [], have: j.have || [], need: j.need || [] });
+function compareWith(j) {
+  state.compare = [...(state.compare || []).filter(x => x.id !== j.id), comparable(j)].slice(-2);
+  if (state.compare.length < 2) return toast("Open a second job and press Compare.", { ms: 5000 });
+  const [a, b] = state.compare, both = [a, b];
+  const keys = [...new Set(both.flatMap(j => j.reasons.map(r => r.key)))];
+  const part = (j, k) => j.reasons.find(r => r.key === k);
+  const cell = (j, k) => { const r = part(j, k); return `<td>${r ? `${esc(r.note)}${r.max ? ` <span class="num muted">${r.points}/${r.max}</span>` : ""}` : ""}</td>`; };
+  const tags = (list, cls) => `<td><span class="chips">${list.map(x => `<span class="tag ${cls}">${esc(x)}</span>`).join("")}</span></td>`;
+  state.compare = [];
+  openSheet(`<h2 class="title-md">Side by side</h2><table class="cmp">
+    <thead><tr><td></td>${both.map(j => `<th scope="col"><b class="num">${j.score ?? ""}</b>${esc(j.title)}<span class="small muted">${esc(j.company || "")}</span></th>`).join("")}</tr></thead>
+    <tbody>${keys.map(k => `<tr><th scope="row">${esc((part(a, k) || part(b, k)).label)}</th>${cell(a, k)}${cell(b, k)}</tr>`).join("")}
+      <tr><th scope="row">You have</th>${both.map(j => tags(j.have, "top")).join("")}</tr>
+      <tr><th scope="row">You would need</th>${both.map(j => tags(j.need, "maybe")).join("")}</tr></tbody></table>
+    <div class="row-actions" style="margin-top:18px"><button class="btn btn-secondary" type="button" data-close>Close</button></div>`);
+}
+// On a saved job the same two buttons work from the job page.
+document.addEventListener("click", async e => {
+  const b = e.target.closest("[data-level], [data-compare]");
+  if (!b || b.closest(".find") || parseRoute().name !== "job" || !state.job) return;
+  if (b.matches("[data-compare]")) return compareWith(state.job);
+  try {
+    await api(`/api/jobs/${encodeURIComponent(state.job.id)}`, { method: "PATCH", json: { level: b.dataset.level } });
+    toast("Level corrected.");
+    route();
+  } catch (ex) { toast(ex.message); }
+});
 
 // The filter on Find: beside the list on a computer, a sheet on a phone. Sliders for how new, how well paid and how
 // near; choices for the rest, each with how many jobs it would leave. The list follows at once. What a posting does not
 // say stays unknown, and unknown never matches.
 const FIND_GROUPS = [["setup", "Work setup", ["Hybrid", "Remote", "On site"]], ["type", "Kind", ["Job", "Internship", "Working student", "Programme"]],
-  ["hours", "Hours", ["Full time", "Part time"]]];
+  ["hours", "Hours", ["Full time", "Part time"]], ["level", "Level", ["Junior", "Mid", "Senior"]]];
 const FIND_SLIDERS = {
+  fit: ["Fit", [0, 50, 60, 70, 80], v => !v ? "Any" : `${v} and up`],
   age: ["Posted", [0, 30, 14, 7, 3, 1], v => !v ? "Any time" : v === 1 ? "Today" : `Last ${v} days`],
   pay: ["Pay per year", [0, 1, 20000, 30000, 40000, 50000, 60000, 80000], v => !v ? "Any" : v === 1 ? "Stated" : `From €${v / 1000}k`],
   km: ["From home", [0, 100, 50, 25, 10], v => !v ? "Any distance" : `Within ${v} km`],
 };
-const NO_FILTER = () => ({ age: 0, pay: 0, km: 0, setup: [], type: [], hours: [], site: [] });
+const NO_FILTER = () => ({ fit: 0, age: 0, pay: 0, km: 0, setup: [], type: [], hours: [], level: [], skill: [], out: [], site: [], words: [] });
+const FIND_SLIDES = ["fit", "age", "pay", "km"], FIND_CHOICES = ["setup", "type", "hours", "level", "skill", "out", "site"];
+const FIND_OUT = { "A language I lack": "languages", "A degree above mine": "degree" };
 function findFilter() {
   if (!state.findFilter) {
     let saved = {};
     try { saved = JSON.parse(store.get("find-filter") || "{}"); } catch { /* start empty */ }
     state.findFilter = { ...NO_FILTER(), ...Object.fromEntries(Object.entries(saved).filter(([k]) => k in NO_FILTER())) };
-    for (const k of ["age", "pay", "km"]) state.findFilter[k] = +state.findFilter[k] || 0;
+    for (const k of FIND_SLIDES) state.findFilter[k] = +state.findFilter[k] || 0;
   }
   return state.findFilter;
 }
 const daysOld = f => f.posted ? Math.floor((Date.now() - new Date(f.posted.slice(0, 10) + "T12:00:00")) / 864e5) : null;
-const findValue = { setup: f => f.workSetup === "Unknown" ? "" : f.workSetup, type: f => f.type, hours: f => f.hours, site: f => f.source };
+// Does this job have that choice? For skills and for what to leave out every chosen one must hold, elsewhere any one.
+const findHas = {
+  setup: (f, v) => f.workSetup === v, type: (f, v) => f.type === v, hours: (f, v) => f.hours === v, site: (f, v) => f.source === v,
+  level: (f, v) => ({ junior: "Junior", mid: "Mid", senior: "Senior" })[f.level] === v,
+  skill: (f, v) => f.have.includes(v) || f.need.includes(v),
+  out: (f, v) => !f.reasons.some(r => r.key === FIND_OUT[v] && r.tone === "bad"),
+};
+const findAll = k => k === "skill" || k === "out";
+const findPick = (f, k, values) => findAll(k) ? values.every(v => findHas[k](f, v)) : values.some(v => findHas[k](f, v));
+async function matchWords() {
+  const w = findFilter().words;
+  state.findIds = w.length ? new Set((await api(`/api/finds/match?q=${encodeURIComponent(w.join(" "))}`)).ids) : null;
+}
 function findMatch(f, x, skip = "") {
   const d = daysOld(f);
+  if (x.fit && !(f.score >= x.fit)) return false;
+  if (x.words.length && state.findIds && !state.findIds.has(f.id)) return false;
   if (x.age && (d === null || d >= x.age)) return false;
   if (x.pay && !(f.salary && (x.pay === 1 || payPerYear(f.salary) >= x.pay))) return false;
   if (x.km && f.workSetup !== "Remote" && !(f.distanceKm != null && f.distanceKm <= x.km)) return false;
-  for (const k of ["setup", "type", "hours", "site"]) if (skip !== k && x[k].length && !x[k].includes(findValue[k](f))) return false;
+  for (const k of FIND_CHOICES) if (skip !== k && x[k].length && !findPick(f, k, x[k])) return false;
   return true;
 }
 const findShown = () => state.finds.items.filter(f => findMatch(f, findFilter()));
-const findActive = () => { const x = findFilter(); return ["age", "pay", "km"].filter(k => x[k]).length + x.setup.length + x.type.length + x.hours.length + x.site.length; };
+const findActive = () => { const x = findFilter(); return FIND_SLIDES.filter(k => x[k]).length + FIND_CHOICES.reduce((n, k) => n + x[k].length, 0) + x.words.length; };
+
+// What is switched on, as chips above the list: tap one to switch it off. A search you use often can be kept.
+const filterName = x => [...FIND_SLIDES.filter(k => x[k]).map(k => FIND_SLIDERS[k][2](x[k])), ...FIND_CHOICES.flatMap(k => x[k]), ...x.words.map(w => `"${w}"`)].join(" · ");
+const keptSearches = () => { try { return JSON.parse(store.get("find-kept") || "[]"); } catch { return []; } };
+function findChips() {
+  const x = findFilter(), kept = keptSearches(), name = filterName(x);
+  const on = [...FIND_SLIDES.filter(k => x[k]).map(k => `<button class="fchip" type="button" aria-pressed="true" data-f-zero="${k}">${FIND_SLIDERS[k][2](x[k])}<span aria-hidden="true">×</span></button>`),
+    ...[...FIND_CHOICES, "words"].flatMap(k => x[k].map(v => `<button class="fchip" type="button" aria-pressed="true" data-f="${k}" data-v="${esc(v)}">${esc(k === "out" ? `Not: ${v.toLowerCase()}` : v)}<span aria-hidden="true">×</span></button>`))];
+  return `${on.join("")}${on.length && !kept.some(s => s.name === name) ? `<button class="fchip" type="button" data-f-keep>Keep this search</button>` : ""}
+    ${kept.filter(s => s.name !== name).map(s => `<span class="fkept"><button class="fchip" type="button" data-f-use="${esc(s.name)}">${esc(s.name)}</button><button class="fchip" type="button" data-f-forget="${esc(s.name)}" aria-label="Forget this search">×</button></span>`).join("")}`;
+}
+function onFindSearch(e) {
+  e.preventDefault();
+  const input = $("input", e.target), all = state.finds.items, x = findFilter();
+  const { filter, words } = parseSearch(input.value, { sites: [...new Set(all.map(f => f.source).filter(Boolean))], skills: [...new Set(all.flatMap(f => [...f.have, ...f.need]))] });
+  for (const [k, v] of Object.entries(filter)) x[k] = Array.isArray(v) ? [...new Set([...x[k], ...v])] : v;
+  x.words = [...new Set([...x.words, ...words])].slice(0, 6);
+  input.value = "";
+  filterChanged(true).then(() => paintPanels());
+}
 
 function findFilterHtml(inSheet = false) {
   const x = findFilter(), all = state.finds.items;
   const chip = (k, v) => {
-    const on = x[k].includes(v), n = all.filter(f => findMatch(f, x, k) && findValue[k](f) === v).length;
+    const on = x[k].includes(v), n = all.filter(f => findMatch(f, x, k) && findPick(f, k, findAll(k) ? [...x[k].filter(o => o !== v), v] : [v])).length;
     return `<button class="fchip" type="button" data-f="${k}" data-v="${esc(v)}" aria-pressed="${on}" ${n || on ? "" : "disabled"}>${esc(v)}<span class="num">${n}</span></button>`;
   };
   const group = (title, values, k) => `<fieldset class="fgroup"><legend>${title}</legend><div class="fchips">${values.map(v => chip(k, v)).join("")}</div></fieldset>`;
@@ -857,11 +946,18 @@ function findFilterHtml(inSheet = false) {
       <input type="range" min="0" max="${steps.length - 1}" step="1" value="${i}" data-fs="${k}" style="--at:${i / (steps.length - 1)}" aria-valuetext="${say(steps[i])}"></label>`;
   };
   const sites = [...new Set(all.map(f => f.source).filter(Boolean))].sort();
+  const count = {};
+  for (const f of all) for (const s of [...f.have, ...f.need]) count[s] = (count[s] || 0) + 1;
+  const skills = [...new Set([...x.skill, ...Object.keys(count).sort((a, b) => count[b] - count[a]).slice(0, 8)])];
   const unread = all.filter(f => !f.read).length;
   return `<div class="ffilter-head"><h2 class="${inSheet ? "title-md" : "label"}">Filter</h2>${findActive() ? `<button class="btn btn-sm btn-quiet" type="button" data-f-clear>Clear</button>` : ""}</div>
-    ${slider("age")}${slider("pay")}${state.finds.items.some(f => f.distanceKm != null) ? slider("km") : ""}
+    ${slider("fit")}${slider("age")}${slider("pay")}${state.finds.items.some(f => f.distanceKm != null) ? slider("km") : ""}
     ${FIND_GROUPS.map(([k, title, values]) => group(title, values, k)).join("")}
+    ${skills.length ? group("Names the skill", skills, "skill") : ""}
+    ${group("Leave out jobs that ask for", Object.keys(FIND_OUT), "out")}
     ${sites.length > 1 ? group("Site", sites, "site") : ""}
+    ${state.finds.hidden?.length ? `<fieldset class="fgroup"><legend>Hidden companies</legend><div class="fchips">${state.finds.hidden.map(c =>
+      `<button class="fchip" type="button" data-unhide="${esc(c)}" aria-label="Show ${esc(c)} again">${esc(c)}<span aria-hidden="true">×</span></button>`).join("")}</div></fieldset>` : ""}
     ${unread ? `<p class="small muted fnote">${plural(unread, "job")} not read yet: setup, hours and pay unknown. <button type="button" data-f-read>Read them</button></p>` : ""}
     ${inSheet ? `<div class="row-actions" style="margin-top:18px"><button class="btn btn-primary" type="button" data-close data-f-show>Show ${plural(findShown().length, "job")}</button></div>` : ""}`;
 }
@@ -880,21 +976,28 @@ function paintFilterCount() {
   if (n) { n.textContent = findActive(); n.hidden = !findActive(); }
   if (show) show.textContent = `Show ${plural(findShown().length, "job")}`;
 }
-function filterChanged() {
+async function filterChanged(words = false) {
   store.set("find-filter", JSON.stringify(findFilter()));
-  const list = $("#finds");
+  if (words) await matchWords().catch(ex => toast(ex.message));
+  const list = $("#finds"), chips = $("#find-chips");
   if (list) { list.classList.add("quick"); list.innerHTML = findList(); }
+  if (chips) chips.innerHTML = findChips();
 }
 
-function onFilterClick(e) {
-  const b = e.target.closest("button"), x = findFilter();
+async function onFilterClick(e) {
+  const b = e.target.closest("button"), x = findFilter(), d = b?.dataset, kept = keptSearches(), words = x.words.join(" ");
   if (!b) return;
   if (b.matches("[data-f-read]")) { b.disabled = true; b.textContent = "Reading"; readAhead(999); return; }
   if (b.matches("[data-f-clear]")) Object.assign(x, NO_FILTER());
-  else if (b.dataset.f) x[b.dataset.f] = x[b.dataset.f].includes(b.dataset.v) ? x[b.dataset.f].filter(v => v !== b.dataset.v) : [...x[b.dataset.f], b.dataset.v];
+  else if (d.fZero) x[d.fZero] = 0;
+  else if (b.matches("[data-f-keep]")) store.set("find-kept", JSON.stringify([...kept, { name: filterName(x), filter: x }].slice(-6)));
+  else if (d.fUse) Object.assign(x, NO_FILTER(), JSON.parse(JSON.stringify(kept.find(s => s.name === d.fUse)?.filter || {})));
+  else if (d.fForget) store.set("find-kept", JSON.stringify(kept.filter(s => s.name !== d.fForget)));
+  else if (d.unhide) { try { state.finds = await api("/api/finds/hidden", { method: "POST", json: { company: d.unhide, hide: false } }); } catch (ex) { return toast(ex.message); } }
+  else if (d.f) x[d.f] = x[d.f].includes(d.v) ? x[d.f].filter(v => v !== d.v) : [...x[d.f], d.v];
   else return;
-  filterChanged();
-  paintPanels(b.dataset.f ? `[data-f="${b.dataset.f}"][data-v="${CSS.escape(b.dataset.v)}"]` : "[data-fs]");
+  await filterChanged(words !== x.words.join(" "));
+  paintPanels(d.f ? `[data-f="${d.f}"][data-v="${CSS.escape(d.v)}"]` : "[data-fs]");
 }
 // A slider answers while it moves: its own words and the list follow each step, and the counts on the other choices
 // catch up when it is let go, so the thumb is never taken from under the finger.
@@ -925,20 +1028,26 @@ function paintFind() {
     ${d.ready ? `<div class="find-layout"><div class="find-main">
         <div class="find-bar"><span class="small muted" id="find-note">${findNote()}</span>
           <span class="find-tools"><button class="btn btn-secondary btn-sm filter-open" type="button" data-filter-open>Filter<span class="num" ${findActive() ? "" : "hidden"}>${findActive()}</span></button>
-            <button class="btn btn-secondary btn-sm" type="button" data-search>Search again</button></span></div>
+            <button class="btn btn-secondary btn-sm" type="button" data-search>Search again</button>
+            <a class="btn btn-secondary btn-sm" href="#/find/market">Market</a></span></div>
+        <form class="search find-q" role="search">${icon("search")}<input class="field" type="search" enterkeyhint="search" autocomplete="off"
+          placeholder="remote python internship within 25 km" aria-label="Search the jobs Sift found"></form>
+        <div class="fchips" id="find-chips">${findChips()}</div>
         <div id="finds" class="list">${findList()}</div>${findSources()}</div>
         <aside class="ffilter" data-ffilter="side" aria-label="Filter">${findFilterHtml()}</aside></div>`
     : `<a class="btn btn-primary" href="#/settings/profile">Say what you are looking for</a>`}`);
   $("[data-search]")?.addEventListener("click", searchFinds);
   $("#finds")?.addEventListener("click", onFindClick);
   $("#finds")?.addEventListener("click", onFilterClick);
+  $("#find-chips")?.addEventListener("click", onFilterClick);
+  $(".find-q")?.addEventListener("submit", onFindSearch);
   if ($(".ffilter")) bindFilter($(".ffilter"));
   $("[data-filter-open]")?.addEventListener("click", openFilter);
 }
 
 const findNote = () => {
   const d = state.finds, n = d.items.length, shown = findShown().length;
-  return n ? `${shown < n ? `${shown} of ${plural(n, "job")}` : plural(n, "job")}, best fit first${d.at ? ` · searched ${ago(d.at)}` : ""}` : d.at ? `Searched ${ago(d.at)}` : "";
+  return n ? `${shown < n ? `${shown} of ${plural(n, "job")}` : plural(n, "job")}, best fit first${d.at ? ` · searched ${ago(d.at)}` : ""}${d.gone ? ` · ${d.gone} taken down` : ""}` : d.at ? `Searched ${ago(d.at)}` : "";
 };
 // Where the last search looked: every site with how many jobs it gave, and the ones that did not answer.
 const findSources = () => {
@@ -950,7 +1059,7 @@ const findSources = () => {
 };
 const isWeak = f => f.fit === "Stretch";
 const findList = () => {
-  const items = findShown().sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
+  const items = findShown().sort((a, b) => (b.rank ?? -1) - (a.rank ?? -1));
   const fits = items.filter(f => !isWeak(f)), weak = items.filter(isWeak);
   if (!state.finds.items.length) return findEmpty();
   if (!items.length) return `<div class="empty">${SIEVE}<p class="muted">No job matches the filter.</p><button class="btn btn-secondary btn-sm" type="button" data-f-clear>Clear the filter</button></div>`;
@@ -964,14 +1073,14 @@ async function searchFinds() {
   const b = $("[data-search]"), note = $("#find-note");
   if (!b || b.disabled) return;
   b.disabled = true; b.classList.add("busy");
-  if (note) note.textContent = "Searching LinkedIn, jobs.lu, EURES and four more job sites for your job titles. This takes about twenty seconds.";
-  setLive("Searching 7 sites");
+  if (note) note.textContent = "Searching LinkedIn, jobs.lu, EURES and eleven more job sites for your job titles. This takes a minute or two.";
+  setLive("Searching 14 sites");
   try {
     const d = await api("/api/finds/search", { method: "POST" }).finally(() => setLive());
     state.finds = d;
     if (state.status) state.status.finds = { new: d.items.length, at: d.at };
     paintFindCount();
-    if (parseRoute().name !== "find") { if (d.added) toast(`${plural(d.added, "new job")} found`, { action: "Look", onAction: () => go("#/find") }); return; }
+    if (!onFind()) { if (d.added) toast(`${plural(d.added, "new job")} found`, { action: "Look", onAction: () => go("#/find") }); return; }
     paintFind();
     toast(d.added ? `${plural(d.added, "new job")} found` : "Nothing new since the last search");
     readAhead();
@@ -989,6 +1098,16 @@ async function readFind(id) {
   const fresh = await api(`/api/finds/${encodeURIComponent(id)}/read`, { method: "POST" });
   Object.assign(f, fresh);
   const row = $(`.find[data-fid="${CSS.escape(id)}"]`);
+  if (fresh.same) {
+    // Its text is the text of a job that is here already under another name: one of the two is enough.
+    state.finds.items = state.finds.items.filter(x => x.id !== id);
+    if (state.status?.finds) state.status.finds.new = state.finds.items.length;
+    paintFindCount();
+    if (row && $('.find-head[aria-expanded="true"]', row)) toast(`The same job as ${fresh.same}. Shown once.`, { ms: 5000 });
+    row?.remove();
+    const note = $("#find-note"); if (note) note.textContent = findNote();
+    return f;
+  }
   if (row) {
     $(".score", row).outerHTML = scoreBadge(f);
     $(".meta", row).innerHTML = findMeta(f);
@@ -1054,14 +1173,28 @@ async function onFindClick(e) {
     } catch (ex) { toast(ex.message); b.disabled = false; b.classList.remove("busy"); }
     return;
   }
-  if (e.target.closest("[data-skip]")) {
-    const at = state.finds.items.indexOf(f);
+  if (e.target.closest("[data-skip]")) { $(".row-actions", body).outerHTML = whyHtml(f); return; }
+  if (e.target.closest("[data-compare]")) return compareWith(f);
+  const level = e.target.closest("[data-level]")?.dataset.level, why = e.target.closest("[data-why]")?.dataset.why;
+  if (level) {
+    try {
+      Object.assign(f, await api(`/api/finds/${encodeURIComponent(id)}/level`, { method: "POST", json: { level } }));
+      $(".score", row).outerHTML = scoreBadge(f);
+      $(".meta", row).innerHTML = findMeta(f);
+      body.innerHTML = findBody(f);
+      toast(`Level corrected. Fit ${f.score}.`);
+    } catch (ex) { toast(ex.message); }
+    return;
+  }
+  if (why != null) {
+    const skip = json => api(`/api/finds/${encodeURIComponent(id)}/skip`, { method: "POST", json });
+    const again = async () => { state.finds = await api("/api/finds"); if (onFind()) paintFind(); paintFindCount(); };
     drop();
-    api(`/api/finds/${encodeURIComponent(id)}/skip`, { method: "POST", json: {} }).catch(ex => toast(ex.message));
-    toast("Skipped. It will not come back.", { action: "Undo", onAction: async () => {
-      await api(`/api/finds/${encodeURIComponent(id)}/skip`, { method: "POST", json: { undo: true } }).catch(() => {});
-      state.finds.items.splice(at, 0, f);
-      if (parseRoute().name === "find") paintFind();
+    try { await skip(why ? { why } : {}); if (why) await again(); } catch (ex) { toast(ex.message); }
+    toast(`Skipped. ${WHY.find(w => w[0] === why)[3](f)}`, { ms: 5000, action: "Undo", onAction: async () => {
+      await skip({ undo: true }).catch(() => {});
+      if (why === "company") await api("/api/finds/hidden", { method: "POST", json: { company: f.company, hide: false } }).catch(() => {});
+      await again().catch(() => {});
     } });
     return;
   }
@@ -1075,6 +1208,49 @@ async function onFindClick(e) {
     try { await readFind(id); } catch { /* shown as a guess */ }
   }
   if (body.isConnected) body.innerHTML = findBody(f);
+}
+
+// Market: everything Sift has read, as one set of data. What the jobs ask for, which kinds there are, which site brings
+// the ones that fit, and what your own choices say. Bars are ink; a hatched bar is something you do not show yet.
+
+const barRow = (label, x, total, open = false) => `<li title="${x.n} of ${plural(total, "posting")}"><span class="bar-k">${esc(label)}</span>
+  <span class="bar-track"><i class="${open ? "open" : ""}" style="width:${x.share}%"></i></span><b class="num">${x.share}%</b></li>`;
+
+function tasteHtml(t) {
+  if (!t.ready) return `<p class="muted">Sift learns what you like from the jobs you save and skip. It starts at ${t.need} of each: ${t.liked} saved, ${t.passed} skipped so far.</p>`;
+  return `<p>Tested on choices it had not seen, it was right on <b class="num">${t.right} of ${t.of}</b>. Jobs it expects you to save are marked on Find.</p>
+    <ul class="spec">${t.pull.length ? `<li><span class="k">Draws you</span><span class="v chips">${t.pull.map(w => `<span class="tag top">${esc(w)}</span>`).join("")}</span></li>` : ""}
+    ${t.push.length ? `<li><span class="k">Puts you off</span><span class="v chips">${t.push.map(w => `<span class="tag maybe">${esc(w)}</span>`).join("")}</span></li>` : ""}</ul>`;
+}
+
+async function renderMarket() {
+  const head = `<header class="screen-head"><a class="back" href="#/find">${icon("back")}Find</a><h1 class="title-xl">Market</h1>`;
+  frame("market", `${head}</header>${'<div class="skeleton"></div>'.repeat(3)}`);
+  let m;
+  try { m = await api("/api/market"); } catch (ex) { toast(ex.message); return; }
+  const r = parseRoute();
+  if (r.name !== "find" || r.id !== "market") return;
+  if (!m.n) return frame("market", `${head}</header><div class="empty">${SIEVE}<p class="muted">Nothing read yet. Search on Find first.</p></div>`);
+  const learn = m.learn[0], one = m.learn.find(s => s.only);
+  frame("market", `${head}<p class="muted">${plural(m.n, "posting")} read${m.folded ? `, ${plural(m.folded, "copy", "copies")} of the same job left out` : ""}.</p></header>
+    <section class="sec"><h2 class="label">Skills they ask for</h2>
+      <ul class="bars">${m.skills.map(s => barRow(s.name, s, m.n, m.hasCv && !s.have)).join("")}</ul>
+      ${m.hasCv ? `<p class="small muted bars-key"><i></i>on your CV or GitHub<i class="open"></i>not yet</p>` : ""}
+      ${learn ? `<p class="small">${esc(learn.name)} is the most asked skill you do not show: ${learn.n} of ${m.n} postings.${one ? ` ${one === learn ? "It" : esc(one.name)} is the only thing ${plural(one.only, "posting")} still ${one.only === 1 ? "misses" : "miss"}.` : ""}</p>` : ""}</section>
+    ${m.kinds.length ? `<section class="sec"><h2 class="label">Kinds of jobs</h2>
+      <ul class="kinds">${m.kinds.map(k => `<li><span class="kind-what"><b>${k.skills.map(esc).join(" · ")}</b><span class="small muted">${k.titles.map(esc).join(", ")}</span></span>
+        <span class="kind-n num">${plural(k.n, "job")}${k.score != null ? ` · fit ${k.score}` : ""}</span></li>`).join("")}</ul></section>` : ""}
+    <div class="market-two">
+      ${m.languages.length ? `<section class="sec"><h2 class="label">Languages asked</h2><ul class="bars">${m.languages.map(l => barRow(l.name, l, m.n, !l.spoken)).join("")}</ul></section>` : ""}
+      <section class="sec"><h2 class="label">Experience asked</h2><ul class="bars">${m.years.map(y => barRow(y.label, y, m.n)).join("")}</ul></section>
+    </div>
+    <section class="sec"><h2 class="label">Where the jobs that fit come from</h2>
+      <ul class="kinds">${m.sites.map(s => `<li><span class="kind-what"><b>${esc(s.name)}</b></span>
+        <span class="kind-n num">${s.fit} of ${s.n} fit${s.saved ? ` · ${s.saved} saved` : ""}</span></li>`).join("")}</ul></section>
+    ${m.answers.length ? `<section class="sec"><h2 class="label">Who answers you</h2>
+      <ul class="kinds">${m.answers.map(a => `<li><span class="kind-what"><b>${esc(a.kind)}</b></span>
+        <span class="kind-n num">${a.applied} applied · ${a.answered} answered · ${plural(a.interviews, "interview")} · ${a.no} no</span></li>`).join("")}</ul></section>` : ""}
+    <section class="sec"><h2 class="label">Your choices</h2>${tasteHtml(m.taste)}</section>`);
 }
 
 // Adding a job: one box for a link, a list of links, or the job text
@@ -1279,7 +1455,8 @@ function briefPanel(f, limit = 5) {
 
 // What the job asks for next to what you have: one row per thing, with the points it gave.
 const MARK = { good: "✓", bad: "✕", ok: "–" };
-const specRow = r => `<li><span class="k">${esc(r.label)}</span><span class="v">${esc(r.note)}</span>
+// For the degree, the posting's own sentence sits under the verdict, so you can check it.
+const specRow = (r, f) => `<li><span class="k">${esc(r.label)}</span><span class="v">${esc(r.note)}${r.key === "degree" && f?.degree?.quote ? `<q>${esc(f.degree.quote)}</q>` : ""}</span>
     <span class="pts">${r.max ? `${r.points}/${r.max}` : r.points ? r.points : ""}</span><span class="mark ${r.tone}" aria-label="${{ good: "fits", bad: "does not fit", ok: "partly" }[r.tone] || ""}">${MARK[r.tone] || ""}</span></li>`;
 const skillRows = j => {
   const chips = (list, cls) => list.map(x => `<span class="tag ${cls}">${esc(x)}</span>`).join("");
@@ -1291,7 +1468,8 @@ function fitsPanel(j) {
   const reasons = j.reasons || [];
   if (!reasons.length && !j.have?.length && !j.need?.length) return "";
   return `<section class="sec"><h2 class="label">How it fits you</h2>
-    <ul class="spec">${reasons.map(specRow).join("")}${skillRows(j)}</ul>
+    <ul class="spec">${reasons.map(r => specRow(r, j.facts)).join("")}${skillRows(j)}</ul>
+    ${isOwner() ? `${levelFix(j.facts?.level)}<button class="btn btn-quiet btn-sm" type="button" data-compare>Compare with another job</button>` : ""}
     <div id="job-projects">${projectsBlock(j)}</div></section>`;
 }
 
@@ -1909,10 +2087,13 @@ function profileBody(st) {
       <label class="field-label">Work setup<select class="field" name="setup">${[["", "No preference"], ["Hybrid", "Hybrid"], ["Remote", "Remote"], ["On site", "On site"]].map(([v, l]) =>
         `<option value="${v}" ${(p.setup || "") === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
     </div>
+    <label class="check"><input type="checkbox" name="border" ${p.border ? "checked" : ""}><span>Also just across the border: Trier, Saarbrücken, Metz, Arlon</span></label>
     <div class="grid-2">
       <label class="field-label">Years of work experience<input class="field num" name="years" type="number" min="0" max="40" inputmode="numeric" value="${p.years || 0}"></label>
       <label class="field-label">Languages you speak<input class="field" name="languages" value="${esc(st.languages || "")}" placeholder="English, French, German"></label>
     </div>
+    <label class="field-label">Company career pages to watch<textarea class="field field-short" name="companies" rows="2" placeholder="One link per line" spellcheck="false">${esc((p.companies || []).join("\n"))}</textarea>
+      <span class="hint small muted">Read on every search. Works for pages on Greenhouse, Lever, Ashby, SmartRecruiters, Recruitee, Personio and Workday.</span></label>
     <label class="field-label">Home address<input class="field" name="home" value="${esc(st.home || "")}" placeholder="Street, town" autocomplete="street-address"></label>
     ${p.degrees?.length ? `<p class="small muted">Your degrees, read from your CV: ${esc(p.degrees.join(", "))}.</p>` : ""}
     <button class="btn btn-primary" type="submit">Save</button></form>`;
@@ -2028,8 +2209,9 @@ function bindYou() {
       b.disabled = true;
       try {
         state.status = await api("/api/settings", { method: "PUT", json: { home: fd.get("home"), languages: fd.get("languages"),
-          profile: { roles: fd.get("roles"), levels: fd.getAll("levels"), where: fd.get("where"), setup: fd.get("setup"), years: fd.get("years") } } });
-        toast("Saved. Every score is updated.", { action: "Find jobs", onAction: () => go("#/find") });
+          profile: { roles: fd.get("roles"), levels: fd.getAll("levels"), where: fd.get("where"), border: fd.has("border"), setup: fd.get("setup"), years: fd.get("years"), companies: fd.get("companies") } } });
+        const typed = String(fd.get("companies") || "").split(/[\s,]+/).filter(Boolean).length, left = typed - (state.status.profile?.companies?.length || 0);
+        toast(left > 0 ? `Saved. ${plural(left, "career page")} could not be read and ${left === 1 ? "was" : "were"} left out.` : "Saved. Every score is updated.", { action: "Find jobs", onAction: () => go("#/find") });
         loadJobs();
       } catch (ex) { toast(ex.message); }
       b.disabled = false;

@@ -115,3 +115,28 @@ def test_salary_is_read_when_the_posting_states_it():
     assert salary_text("We offer 45k EUR per year.") == "45k EUR per year"
     assert salary_text("A EUR 2 billion company with a EUR 5 lunch voucher.") == ""
     assert salary_text("Python and SQL.") == ""
+
+
+def test_pay_row_says_what_the_law_gives_you_in_luxembourg():
+    from shortlist.extract import salary_text
+    from shortlist.score import pay
+    assert salary_text("the salary is EUR 44531 (full time)") == "EUR 44531" and salary_text("salary between €6093 and €7409") == "€6093 and €7409"
+    assert salary_text("70 à 80 K€ brut annuel") == "70 à 80 K€ brut annuel" and salary_text("lunch vouchers valued at 10.80 Euros") == ""
+    intern = pay({"location": "Esch-sur-Alzette", "seniority": "intern", "graduate": True, "salary": "1,400 euros"})["note"]
+    assert intern == ("The posting says 1,400 euros. By law at least €831 a month if the internship is part of your studies, "
+                      "€2,494 if it is not and runs over 12 weeks.")
+    assert "€3,326 a month gross (€39,907 a year)" in pay({"location": "Luxembourg", "seniority": "junior", "graduate": True})["note"]
+    assert "€2,771 a month" in pay({"location": "Luxembourg", "seniority": "unknown"})["note"]
+    assert pay({"location": "Utrecht", "seniority": "junior"}) is None, "the law of another country is not known here"
+    assert pay({"location": "Utrecht", "seniority": "junior", "salary": "45k EUR"})["note"] == "The posting says 45k EUR."
+    assert pay({"location": "Luxembourg", "seniority": "senior"}) is None
+
+
+def test_only_a_posting_that_says_so_is_an_internship():
+    from shortlist.extract import rule_extract
+    for text in ["Request accommodations at any stage of the process.", "You support PhD students and trainees.",
+                 "Post a job • Create an IT internship posting", "Similar jobs: Machine Learning Intern at Helical"]:
+        assert rule_extract(text, "Data Analyst")["seniority"] != "intern", text
+    for text in ["This internship lasts six months.", "Internship contract | Belval", "Vous signez une convention de stage."]:
+        assert rule_extract(text, "Data team")["seniority"] == "intern", text
+    assert rule_extract("", "Stage Data Analyst")["seniority"] == "intern"

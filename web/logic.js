@@ -105,7 +105,6 @@ export function setStatus(job, status, today = todayISO()) {
 }
 
 export const RELATIONS = ["Recruiter", "Hiring manager", "Employee", "Alumni", "Friend", "Referral", "Other"];
-export const EVENT_KINDS = ["Note", "Applied", "Email sent", "Message sent", "Reply", "Call", "Interview", "Offer", "Rejection"];
 
 // Due when you applied, nobody has replied yet and the follow up date has passed.
 export const isFollowUpDue = (job, today = todayISO()) =>
@@ -182,4 +181,33 @@ export function payPerYear(text) {
   if (/hour|heure|stunde|\/\s?h\b/.test(t)) n *= 1730;
   else if (/month|mois|monat|mensuel/.test(t) || (n < 15000 && !/year|annum|an\b|jahr|annual/.test(t))) n *= 12;
   return Math.round(n);
+}
+
+// What a sentence typed into Find means. The words Sift knows become filter choices ("remote", "internship",
+// "within 25 km", "this week", "from 40k", "70+", a site, a skill); the rest is looked up in the postings.
+const SEARCH_PHRASES = [
+  ["setup", "Remote", / (?:fully )?remote /g], ["setup", "Hybrid", / hybrid /g], ["setup", "On site", / (?:on[- ]?site|in office) /g],
+  ["type", "Working student", / (?:working students?|werkstudent) /g], ["type", "Internship", / (?:internships?|interns?|stages?|praktikum) /g],
+  ["hours", "Full time", / (?:full[- ]?time|vollzeit) /g], ["hours", "Part time", / (?:part[- ]?time|teilzeit) /g],
+  ["level", "Junior", / (?:junior|entry[- ]level|graduate) /g], ["level", "Mid", / mid(?:[- ]level)? /g], ["level", "Senior", / senior /g],
+];
+const SEARCH_FILLER = new Set("in a an the job jobs with and near me for of at to or that which is are role roles position positions only show".split(" "));
+export function parseSearch(text, { sites = [], skills = [] } = {}) {
+  let t = ` ${String(text || "").toLowerCase().replace(/[,;]/g, " ").replace(/\s+/g, " ").trim()} `;
+  const filter = {};
+  const add = (k, v) => { filter[k] = [...new Set([...(filter[k] || []), v])]; };
+  const take = (re, fn) => { t = t.replace(re, (...m) => { fn(m); return " "; }); };
+  take(/ (?:(?:under|within|max|less than) )?(\d{1,3}) ?km /g, m => { filter.km = [10, 25, 50, 100].find(s => s >= +m[1]) || 100; });
+  take(/ (?:over|from|above|min|at least) €? ?(\d{2,3}) ?k /g, m => { filter.pay = [80000, 60000, 50000, 40000, 30000, 20000].find(s => s <= m[1] * 1000) || 20000; });
+  take(/ (?:paid|with pay|pay stated) /g, () => { filter.pay ||= 1; });
+  take(/ (?:score|fit) (?:over |above |from )?(\d{2})\+? | (\d{2})\+ /g, m => { filter.fit = [80, 70, 60, 50].find(s => s <= +(m[1] || m[2])) || 50; });
+  take(/ (?:last|past) (\d{1,2}) days /g, m => { filter.age = [1, 3, 7, 14, 30].find(s => s >= +m[1]) || 30; });
+  take(/ today /g, () => { filter.age = 1; });
+  take(/ (?:this|last|past) week /g, () => { filter.age = 7; });
+  take(/ (?:this|last|past) month /g, () => { filter.age = 30; });
+  for (const [k, v, re] of SEARCH_PHRASES) take(re, () => add(k, v));
+  for (const [k, names] of [["site", sites], ["skill", skills]])
+    for (const name of [...names].sort((a, b) => b.length - a.length))
+      if (t.includes(` ${name.toLowerCase()} `)) { add(k, name); t = t.split(` ${name.toLowerCase()} `).join(" "); }
+  return { filter, words: [...new Set(t.trim().split(" ").filter(w => w && !SEARCH_FILLER.has(w)))].slice(0, 6) };
 }
