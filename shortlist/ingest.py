@@ -55,7 +55,8 @@ def _ask(send, sleep=time.sleep):
             continue
         if r.status_code in BUSY and not last:
             wait = r.headers.get("Retry-After", "")
-            sleep(min(int(wait), 10) if wait.isdigit() else 2)  # the site may say how long; never wait longer than ten seconds
+            # The site may say how long; never wait longer than ten seconds. "Too many requests" without a time needs all ten.
+            sleep(min(int(wait), 10) if wait.isdigit() else 10 if r.status_code == 429 else 2)
             continue
         r.raise_for_status()
         if "charset" not in r.headers.get("content-type", "").lower():
@@ -63,8 +64,8 @@ def _ask(send, sleep=time.sleep):
         return r.text
 
 
-def fetch(url):
-    return _ask(lambda: requests.get(url, headers=HEADERS, timeout=20))
+def fetch(url, timeout=20):
+    return _ask(lambda: requests.get(url, headers=HEADERS, timeout=timeout))
 
 
 def post_json(url, body):

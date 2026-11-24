@@ -123,6 +123,8 @@ def connect(path):
             if decl.endswith("DEFAULT ''") or "DEFAULT 0" in decl:
                 con.execute(f"UPDATE jobs SET {col} = {'0' if 'DEFAULT 0' in decl else chr(39) * 2} WHERE {col} IS NULL")
     con.execute("CREATE INDEX IF NOT EXISTS jobs_key ON jobs (lower(trim(company)), lower(trim(role)))")
+    if "sees_mail" not in {r["name"] for r in con.execute("PRAGMA table_info(users)")}:
+        con.execute("ALTER TABLE users ADD COLUMN sees_mail INTEGER DEFAULT 0")  # a helper the owner lets read the mails
     con.commit()
     return con
 
@@ -376,6 +378,15 @@ def update_user(con, uid, name=None, password=None):
         con.execute("UPDATE users SET password = ? WHERE id = ?", (hash_password(password), uid))
     con.commit()
     return get_user(con, uid)
+
+
+def set_sees_mail(con, uid, on):
+    con.execute("UPDATE users SET sees_mail = ? WHERE id = ? AND role != 'owner'", (1 if on else 0, uid))
+    con.commit()
+
+
+def mail_known(con, msgid):
+    return con.execute("SELECT 1 FROM mails WHERE msgid = ?", (msgid,)).fetchone() is not None
 
 
 def delete_user(con, uid):

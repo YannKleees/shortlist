@@ -708,6 +708,9 @@ details.fold > .fold-body { padding: 2px 0 24px; }
 .mail-list { gap: 0; border-top: 1px solid var(--ink); }
 .mail-item { grid-template-columns: minmax(0, 1fr); padding: 14px 0; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; box-shadow: none; }
 .mail-item:active { transform: none; }
+.loose-h { margin: 4px 0 10px; }
+#mail-loose:not(:empty) { margin-bottom: 30px; }
+.mail-item.loose .row-actions { margin-top: 8px; }
 @media (hover: hover) { .mail-item:hover { transform: none; box-shadow: none; } }
 .mail-item.unseen::after { right: 2px; background: var(--ink); animation: none; }
 .mail { border-radius: 8px; }
@@ -791,7 +794,6 @@ svg.brand-mark { width: 20px; height: 20px; border-radius: 0; background: none; 
 .notch-icon[aria-current="page"] { color: var(--on-ink); background: color-mix(in oklch, var(--on-ink) 16%, transparent); }
 .nav-desktop + .notch-icon, .brand + .notch-icon { margin-left: 2px; }
 @media (hover: hover) { .notch-icon:hover { color: var(--on-ink); } }
-@media (min-width: 760px) { .mob-only { display: none !important; } }
 @media (max-width: 759px) { .topbar .wrap { padding-right: 8px; } .brand { margin-right: 6px; } }
 
 /* Filters as plain words with a count; the chosen one is underlined in ink. */
@@ -974,15 +976,17 @@ main.wrap:has(.sk) { max-width: 860px; }
 .next-list button:active { background: var(--sunken); }
 .head-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .head-row .btn { margin-right: -12px; }
+.head-links { display: flex; align-items: center; gap: 4px; }
+.head-links .btn { margin-right: 0; gap: 6px; }
+.head-links .btn:last-child { margin-right: -12px; }
+.head-links .badge { position: static; box-shadow: none; }
 .job-end { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; margin-top: 36px; padding-top: 16px; border-top: 1px solid var(--line); }
 .job-end .btn { min-height: 44px; margin-right: -12px; }
 .fixes li .btn { justify-self: start; margin-top: 6px; }
 .next-list.stagger > li { animation-duration: 420ms; animation-delay: calc(var(--i, 0) * 40ms); }
 .find-tools { display: flex; gap: 8px; flex: none; }
 .filter-open .num { margin-left: 7px; min-width: 18px; height: 18px; padding: 0 5px; display: inline-grid; place-items: center; border-radius: 9px; background: var(--ink); color: var(--on-ink); font-size: 11px; }
-.ffilter { display: none; }
 .ffilter-head { display: flex; align-items: center; justify-content: space-between; min-height: 40px; }
-.ffilter .ffilter-head { border-bottom: 1px solid var(--ink); }
 .ffilter-head .btn { margin-right: -12px; }
 .fgroup { min-width: 0; margin: 0; padding: 14px 0 16px; border: 0; border-bottom: 1px solid var(--line); }
 .fgroup legend { float: left; width: 100%; padding: 0; margin-bottom: 9px; font: 600 13px/1.2 var(--font); color: var(--ink-3); }
@@ -997,6 +1001,13 @@ main.wrap:has(.sk) { max-width: 860px; }
 @media (hover: hover) { .fchip:hover:not(:disabled):not([aria-pressed="true"]) { border-color: var(--ink); } }
 @media (pointer: coarse) { .fchip { min-height: 44px; padding: 0 14px; } }
 .fnote { padding-top: 14px; }
+/* The filters used now and then: one line that opens. */
+.fmore > summary { display: flex; align-items: center; gap: 8px; min-height: 46px; font: 600 13px/1.2 var(--font); color: var(--ink); cursor: pointer; list-style: none; border-bottom: 1px solid var(--line); }
+.fmore > summary::-webkit-details-marker { display: none; }
+.fmore > summary::after { content: "+"; margin-left: auto; font: 400 18px/1 var(--mono); color: var(--ink-3); }
+.fmore[open] > summary::after { content: "\2212"; }
+.fmore > summary .num { min-width: 18px; height: 18px; padding: 0 5px; display: inline-grid; place-items: center; border-radius: 9px; background: var(--ink); color: var(--on-ink); font-size: 11px; }
+.fmore > summary:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
 .find-q { margin-bottom: 10px; }
 #find-chips { margin-bottom: 12px; }
 #find-chips:empty { display: none; }
@@ -1017,12 +1028,6 @@ main.wrap:has(.sk) { max-width: 860px; }
 .cmp thead td { width: 84px; }
 .fnote button { padding: 0; border: 0; background: none; font: inherit; color: var(--ink); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 #finds.quick .find { animation-duration: 240ms; animation-delay: 0ms; }
-@media (min-width: 960px) {
-  html:has(.find-layout) { --wrap: 1040px; }
-  .find-layout { display: grid; grid-template-columns: minmax(0, 1fr) 252px; gap: 56px; align-items: start; }
-  .ffilter { display: block; position: sticky; top: calc(var(--safe-top) + var(--notch) + 14px); max-height: calc(100dvh - var(--safe-top) - var(--notch) - 28px); overflow-y: auto; scrollbar-width: thin; padding-right: 12px; }
-  .filter-open { display: none; }
-}
 /* Profile: one part per screenful. Scrolling settles on a part; the rail on the right says where you are. */
 html:has(.me-sec) { scroll-snap-type: y mandatory; scroll-padding-top: calc(var(--safe-top) + var(--notch) + 10px); }
 main:has(.me-sec) { max-width: 860px; }
@@ -1090,6 +1095,15 @@ main:has(.me-sec) { max-width: 860px; }
 .kind-what b { font-weight: 620; }
 .kind-n { flex: none; font-size: 13px; color: var(--ink-2); white-space: nowrap; }
 textarea.field.field-short { min-height: 64px; font: 400 13.5px/1.5 var(--mono); }
-@media (min-width: 860px) { .market-two { display: grid; grid-template-columns: 1fr 1fr; gap: 0 48px; } }
+/* Market: blocks of different sizes on one grid, drawn with the same thin lines as the rest. */
+.bento { display: grid; gap: 12px; }
+.bento > .sec { min-width: 0; padding: 18px 20px 20px; border: 1px solid var(--line); border-radius: 10px; }
+.bento .bars { max-width: none; }
+@media (min-width: 860px) {
+  .bento { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .b-2 { grid-column: span 2; } .b-3 { grid-column: span 3; } .b-4 { grid-column: span 4; } .b-6 { grid-column: span 6; }
+  .b-tall { grid-row: span 2; }
+  .b-2 .bars li { grid-template-columns: minmax(0, 6.5rem) minmax(0, 1fr) 2.8rem; gap: 8px; }
+}
 @media (max-width: 520px) { .bars li { grid-template-columns: minmax(0, 8.5rem) minmax(0, 1fr) 2.8rem; gap: 8px; } }
 @media (prefers-reduced-motion: reduce) { .bars .bar-track i { animation: none; } }

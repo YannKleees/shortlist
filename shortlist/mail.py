@@ -25,8 +25,34 @@ REJECTION = re.compile(r"unfortunately|regret to|not (?:to )?(?:move|moving) for
 CONFIRMATION = re.compile(r"thank you for (?:your )?appl|we (?:have )?received your application|application (?:has been )?received|"
                           r"vielen dank für ihre bewerbung|bewerbung (?:ist )?eingegangen|nous avons bien reçu votre candidature|"
                           r"merci pour votre candidature", re.I)
-ABOUT_APPLICATION = re.compile(r"your application|ihre bewerbung|deine bewerbung|votre candidature|interview|vorstellungsgespräch|entretien", re.I)
+ABOUT_APPLICATION = re.compile(r"your application|application for|you(?: have)? applied|ihre bewerbung|deine bewerbung|votre candidature|"
+                               r"candidature (?:pour|au poste)|interview|vorstellungsgespräch|entretien|your (?:profile|cv|resume)|"
+                               r"votre (?:profil|cv)|ihr(?:en)? (?:profil|lebenslauf)|recruit|talent acquisition", re.I)
 INTERVIEW = re.compile(r"interview|vorstellungsgespräch|entretien|invite you|einladen|kennenlernen|call with", re.I)
+FIND_LIMIT, FIND_DAYS = 40, 180  # per company name: the newest mails looked at, and how far back
+_FORM = re.compile(r"\s*(?:\([^)]*\)|,?\s*\b(?:s\.?\s?[àa]\.?\s?r\.?\s?l\.?|sarl|s\.?a\.?|gmbh|ag|ltd|llc|inc|plc|sas|se)\b\.?)\s*$", re.I)
+_PLACE = re.compile(r"\s*,?\s*\b(?:group|groupe|luxembourg|luxemburg|europe|eu|belux|international)\s*$", re.I)
+_DANGLING = re.compile(r"\b(?:a|à|de|du|des|of|in|et|and|for|pour)$|&$", re.I)
+_PLAIN_WORDS = {"banque", "bank", "university", "universite", "université", "institute", "institut", "european", "commission",
+                "administration", "credit", "crédit", "deutsche", "societe", "société", "groupe", "group", "caisse", "centre",
+                "luxembourg", "luxemburg"}
+
+
+def _cut(name, pattern):
+    while (cut := pattern.sub("", name)) != name and cut and not _DANGLING.search(cut):
+        name = cut
+    return name
+
+
+def names(company):
+    """The ways a company is named in a mail: as saved, without its legal form or country ("PwC Luxembourg" is "PwC" to
+    the person writing), and by its first word when that word is a name ("Deloitte" for "Deloitte Tax & Consulting")."""
+    full = " ".join((company or "").split())
+    short = _cut(_cut(_cut(full, _FORM), _PLACE), _FORM)
+    first = short.split()[0].strip(",.") if short.split() else ""
+    out = [full, short] + ([first] if len(first) > 4 and first.lower() not in _PLAIN_WORDS else [])
+    return [n for i, n in enumerate(out) if len(n) > 2 and n.lower() not in [o.lower() for o in out[:i]]]
+
 
 
 @dataclass
@@ -99,7 +125,7 @@ class Mailbox:
             if not m:
                 continue
             name = m["name"].strip().strip('"')
-            for flag in ("\\All", "\\Sent"):
+            for flag in ("\\All", "\\Sent", "\\Junk"):
                 if flag.lower() in m["flags"].lower():
                     out[flag] = name
         return out
@@ -121,20 +147,35 @@ class Mailbox:
                 out.append(parse_message(uid.decode() if isinstance(uid, bytes) else uid, raw))
         return out
 
-    def find(self, words, sent):
-        """Messages mentioning `words`, either sent by you or received. Newest 15 only."""
+    def find(self, words, sent, today=None):
+        """Messages mentioning `words`, either sent by you or received: the newest of the last half year. What was
+        received is looked for in the spam folder too, where a first mail from a stranger often lands."""
         # IMAP search arguments must be ASCII; mail search ignores accents anyway.
         plain = unicodedata.normalize("NFKD", words).encode("ascii", "ignore").decode()
         plain = re.sub(r'["\\]', "", plain).strip()
         if not plain:
             return []
+        since = (today or date.today()) - timedelta(days=FIND_DAYS)
+        spam = []
+        if not sent and self.special.get("\\Junk") and self.select(self.special["\\Junk"]):
+            spam = self.fetch(self.uids("TEXT", f'"{plain}"')[-FIND_LIMIT:])
         if self.gmail and self.special.get("\\All") and self.select(self.special["\\All"]):
-            q = f'in:sent \\"{plain}\\"' if sent else f'-in:sent \\"{plain}\\"'
-            return self.fetch(self.uids("X-GM-RAW", f'"{q}"')[-15:])
+            q = f'{"" if sent else "-"}in:sent \\"{plain}\\" after:{since:%Y/%m/%d}'
+            return self.fetch(self.uids("X-GM-RAW", f'"{q}"')[-FIND_LIMIT:]) + spam
         folder = self.special.get("\\Sent") if sent else "INBOX"
         if not folder or not self.select(folder):
-            return []
-        return self.fetch(self.uids("TEXT", f'"{plain}"')[-15:])
+            return spam
+        return self.fetch(self.uids("SINCE", f"{since:%d-%b-%Y}", "TEXT", f'"{plain}"')[-FIND_LIMIT:]) + spam
+
+    def about(self, company, sent):
+        """Every mail that names the company in one of the ways it is named, each mail once."""
+        seen, out = set(), []
+        for name in names(company):
+            for m in self.find(name, sent):
+                if m.msgid not in seen:
+                    seen.add(m.msgid)
+                    out.append(m)
+        return out
 
     def new_in_inbox(self, after_uid):
         if not self.select("INBOX"):
@@ -224,9 +265,21 @@ def readable(text, limit=4000):
     return body[:limit]
 
 
-def evidence(sent, received, me=""):
-    """Turn the mails found for one company into facts: applied on, confirmation, reply, rejection."""
+def looks_like_an_answer(msg, me=""):
+    """Could this mail be about an application, whoever sent it? Used for the mails no saved job claims."""
+    if msg.sender == (me or "").lower() or any(b in msg.sender for b in JOB_BOARDS) or TAG.lower() in msg.subject.lower():
+        return False
+    body = msg.subject + "\n" + msg.text
+    return bool(REJECTION.search(body) and ABOUT_APPLICATION.search(body) or CONFIRMATION.search(body)
+                or re.search(r"your application|ihre bewerbung|deine bewerbung|votre candidature", body, re.I))
+
+
+def evidence(sent, received, me="", role=""):
+    """Turn the mails found for one company into facts: applied on, confirmation, reply, rejection. A mail that names
+    the job itself counts as a reply even when it says nothing else that gives it away."""
     me = (me or "").lower()
+    job = " ".join(re.findall(r"[a-zà-ÿ]+", re.sub(r"\([^)]*\)", " ", (role or "").lower())))
+    job = job if len(job.split()) > 1 else ""
     out, their_domains = [], set()
     for m in sorted(sent, key=lambda m: m.date):
         their_domains.update(domain(a) for a in m.to if a != me and not any(b in a for b in JOB_BOARDS))
@@ -240,7 +293,7 @@ def evidence(sent, received, me=""):
             kind = "rejection"
         elif CONFIRMATION.search(body):
             kind = "confirmation"
-        elif domain(m.sender) in their_domains or ABOUT_APPLICATION.search(body):
+        elif domain(m.sender) in their_domains or ABOUT_APPLICATION.search(body) or (job and job in " ".join(body.lower().split())):
             kind = "interview" if INTERVIEW.search(body) else "reply"
         else:
             continue

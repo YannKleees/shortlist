@@ -2,7 +2,7 @@
 
 Every source is asked the way a visitor's browser asks it: a request per job title, a second apart, no account and
 no way around a block. A site that answers with a captcha or a login wall is simply not a source (Indeed, Monster and
-Moovijob do that). The sources run side by side, so a full search is a few dozen requests and takes some seconds.
+Moovijob do that). The sources run side by side, so a full search is some 170 requests and takes two to three minutes.
 The career pages of the companies you name are read too, through the feed their hiring system publishes (boards.py)."""
 
 import hashlib
@@ -10,7 +10,7 @@ import json
 import re
 import time
 import unicodedata
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import date, datetime, timedelta
 from urllib.parse import quote, urlencode
 
@@ -24,10 +24,16 @@ from .score import LU, NL, wanted
 LINKEDIN = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
 EURES = "https://europa.eu/eures/api/jv-searchengine/public/jv-search/search"
 EFC = "https://job-search-api.efinancialcareers.com/v1/efc/jobs/search"
-# LinkedIn's own levels: 1 internship, 2 entry level, 3 associate, 4 mid-senior.
-LEVEL_CODES = {"intern": ["1"], "junior": ["2", "3"], "mid": ["3", "4"], "senior": ["4"]}
 MAX_ROLES, MAX_PLACES, MAX_PER_SOURCE, MAX_TOPICS = 4, 2, 40, 2
-LINKEDIN_PAGE, LINKEDIN_PAGES = 10, 3  # it hands out ten results at a time
+# LinkedIn hands out ten results at a time, the best match first, so a new job can sit on page five. Pages are read
+# until one holds fewer than LINKEDIN_ENOUGH titles you asked for. Past the first LINKEDIN_TRUSTED pages it fills up
+# with any analyst or planner, so from there only the titles you asked for are kept.
+LINKEDIN_PAGE, LINKEDIN_PAGES, LINKEDIN_ENOUGH, LINKEDIN_TRUSTED = 10, 10, 3, 3
+EURES_PAGE, EURES_PAGES = 50, 4
+DEEP_DAYS, FRESH_DAYS = 30, 7  # how far back LinkedIn is asked: the whole month once a week, the last week in between
+PAUSE = {"linkedin": 3.0}  # seconds between two requests; LinkedIn answers "too many requests" when asked every second
+SLOW_TIMEOUT = 75  # Silicon Luxembourg needs up to 45 seconds for one page
+LIMIT = 600  # seconds after which a search stops waiting for a site that still has not answered
 READY_TEXT = 400  # a description this long that came with the search result counts as the posting itself
 
 # Country code: name, three letter code, capital (latitude, longitude), and the words that mean this country.
@@ -72,7 +78,7 @@ _MAKER = re.compile(r"engineer|developer|scientist|specialist|researcher|ing[ée
 BORDER = {"lu": [("Trier", "de"), ("Saarbrücken", "de"), ("Metz", "fr"), ("Arlon", "be")]}
 NEAR = {"linkedin": "de fr be", "xing": "de", "hellowork": "fr", "stepstone": "de"}
 NEAR_KM = 90  # further from home than this is not "just across the border", whatever the site that was asked calls near
-SLOW = {"silicon"}  # takes up to half a minute per answer, so it is asked for your own job titles and nothing more
+SLOW = {"silicon"}  # takes most of a minute per answer, so it is asked for your own job titles and nothing more
 
 
 def clean_title(title):
@@ -228,25 +234,24 @@ def parse_linkedin_search(html):
     return out
 
 
-def linkedin_url(query, where, levels=(), start=0, days=30):
-    codes = sorted({c for lv in levels for c in LEVEL_CODES.get(lv, [])})
-    params = {"keywords": query, "location": where, "f_TPR": f"r{days * 86400}", "start": start}
-    if codes:
-        params["f_E"] = ",".join(codes)
-    return f"{LINKEDIN}?{urlencode(params)}"
+def linkedin_url(query, where, start=0, days=DEEP_DAYS):
+    # No level filter: the public search ignores it, and the sort order too. It only honours the period.
+    return f"{LINKEDIN}?{urlencode({'keywords': query, 'location': where, 'f_TPR': f'r{days * 86400}', 'start': start})}"
 
 
 def linkedin(role, spot, get, post, profile):
-    out = []
-    for page in range(1 if spot.get("brief") else LINKEDIN_PAGES):  # only your own titles at home get more than one page
+    # A bare town name is guessed wrong ("Trier" lands in North Dakota), so a town abroad is asked with its country.
+    where, out = f"{spot['place']}, {spot['country']}" if spot.get("near") else spot["place"], []
+    for page in range(LINKEDIN_PAGES if spot.get("own") else 1):  # only your own titles at home get more than one page
         try:
-            got = parse_linkedin_search(get(linkedin_url(role, spot["place"], profile.get("levels") or (), start=page * LINKEDIN_PAGE)))
+            got = parse_linkedin_search(get(linkedin_url(role, where, page * LINKEDIN_PAGE, spot.get("days") or DEEP_DAYS)))
         except Exception:
             if not page:
                 raise
             break  # the first page came through; a later one that fails only means fewer results
-        out += got
-        if len(got) < LINKEDIN_PAGE:
+        fits = [f for f in got if relevant(f["title"], profile)]
+        out += got if page < LINKEDIN_TRUSTED else fits
+        if len(got) < LINKEDIN_PAGE or len(fits) < LINKEDIN_ENOUGH:
             break
     return out
 
@@ -265,12 +270,24 @@ def parse_eures(data, country=""):
 
 def eures(role, spot, get, post, profile):
     """The European job portal, which carries the vacancies of the national employment agencies (ADEM for Luxembourg)."""
-    body = {"resultsPerPage": 50, "page": 1, "sortSearch": "MOST_RECENT", "keywords": [{"keyword": role, "specificSearchCode": "TITLE"}],
-            "publicationPeriod": "LAST_MONTH", "occupationUris": [], "skillUris": [], "requiredExperienceCodes": [],
-            "positionScheduleCodes": [], "sectorCodes": [], "educationAndQualificationLevelCodes": [], "positionOfferingCodes": [],
-            "locationCodes": [spot["cc"]], "euresFlagCodes": [], "otherBenefitsCodes": [], "requiredLanguages": [],
-            "minNumberPost": None, "sessionId": "shortlist"}
-    return parse_eures(json.loads(post(EURES, body)), spot["country"])
+    out = []
+    for page in range(1, (EURES_PAGES if spot.get("own") else 1) + 1):  # the newest fifty, and for your own titles the rest of the month
+        body = {"resultsPerPage": EURES_PAGE, "page": page, "sortSearch": "MOST_RECENT",
+                "keywords": [{"keyword": role, "specificSearchCode": "TITLE"}],
+                "publicationPeriod": "LAST_MONTH", "occupationUris": [], "skillUris": [], "requiredExperienceCodes": [],
+                "positionScheduleCodes": [], "sectorCodes": [], "educationAndQualificationLevelCodes": [], "positionOfferingCodes": [],
+                "locationCodes": [spot["cc"]], "euresFlagCodes": [], "otherBenefitsCodes": [], "requiredLanguages": [],
+                "minNumberPost": None, "sessionId": "shortlist"}
+        try:
+            data = json.loads(post(EURES, body))
+        except Exception:
+            if page == 1:
+                raise
+            break
+        out += parse_eures(data, spot["country"])
+        if (data.get("numberRecords") or 0) <= page * EURES_PAGE:
+            break
+    return out
 
 
 def parse_jobs_lu(html, today=None):
@@ -411,8 +428,10 @@ def _lines(card):
 
 
 def _days_ago(lines, today=None):
-    """The day a card was posted, from a line like "Vor 7 Tagen" or "il y a 18 jours"."""
+    """The day a card was posted, from a line like "4 days ago", "Yesterday", "Vor 7 Tagen" or "il y a 18 jours"."""
     for ln in lines:
+        if re.fullmatch(r"\d+ \w+ ago|today|yesterday", ln.lower()):
+            return _day(ln, today)
         if m := re.fullmatch(r"(?:vor|il y a) (\d+) (stunde|heure|tag|jour|woche|semaine|monat|mois)\w*", ln.lower()):
             days = int(m[1]) * {"stunde": 0, "heure": 0, "tag": 1, "jour": 1, "woche": 7, "semaine": 7}.get(m[2], 30)
             return ((today or date.today()) - timedelta(days=days)).isoformat()
@@ -479,15 +498,14 @@ def parse_silicon(html, today=None):
         m = re.search(r"[?&]job=([\w-]+)", a["href"] if a else "")
         if not m:
             continue
-        age = next((ln for ln in _lines(card) if re.fullmatch(r"\d+ \w+ ago|today|yesterday", ln.lower())), "")
         out.append(_find("sil", m[1], " ".join(a.get_text(" ").split()), _text(card, ".sb-card__company"), _text(card, ".sb-meta"),
-                         a["href"], _day(age, today), "Silicon Luxembourg"))
+                         a["href"], _days_ago(_lines(card), today), "Silicon Luxembourg"))
     return out
 
 
 def silicon(role, spot, get, post, profile):
     """Silicon Luxembourg's job pages: start-ups and tech firms, many of which advertise nowhere else."""
-    return parse_silicon(get(f"https://www.siliconluxembourg.lu/jobs/?{urlencode({'q': role, 'country': spot['cc'].upper()})}"))
+    return parse_silicon(get(f"https://www.siliconluxembourg.lu/jobs/?{urlencode({'q': role, 'country': spot['cc'].upper()})}", SLOW_TIMEOUT))
 
 
 def parse_workable(data):
@@ -563,27 +581,30 @@ def _spots(key, scope, places, border=False):
     return out
 
 
-def search(profile, fetch=ingest.fetch, post=ingest.post_json, pause=1.0, sleep=time.sleep, sources=None, report=None):
+def search(profile, fetch=ingest.fetch, post=ingest.post_json, pause=1.0, sleep=time.sleep, sources=None, report=None,
+           days=DEEP_DAYS, limit=LIMIT):
     """Every listing found for the profile, each job once, however many sites carry it. `report` (a dict) gets, per
-    source name, how many it gave and whether it answered. Raises only when no request at all went through."""
+    source name, how many it gave and whether it answered. `days` is how far back to look, on the sites that can be
+    told. A site still busy after `limit` seconds counts as not answering. Raises only when no request went through."""
     asks = queries(profile)
     roles = [q for q, wide in asks if not wide]
     places = [p for p in profile.get("where") or [] if p.strip()][:MAX_PLACES] or [""]
 
-    def paced(send):
-        """The same door, but never two requests to one site less than `pause` apart."""
+    def paced(send, gap):
+        """The same door, but never two requests to one site less than `gap` seconds apart."""
         state = {"n": 0}
 
         def ask(*args):
             if state["n"]:
-                sleep(pause)
+                sleep(gap)
             state["n"] += 1
             return send(*args)
         return ask
 
     def run(source):
         key, name, scope, loose, ask = source
-        got, failed, asked, get, send, row = [], 0, 0, paced(fetch), paced(post), 0
+        gap = max(pause, PAUSE.get(key, 0)) if pause else 0
+        got, failed, asked, get, send, row = [], 0, 0, paced(fetch, gap), paced(post, gap), 0
         for spot in _spots(key, scope, places, profile.get("border")):
             for role, wide in asks:
                 if (wide and (spot.get("near") or key in SLOW)) or row == 2:
@@ -591,7 +612,8 @@ def search(profile, fetch=ingest.fetch, post=ingest.post_json, pause=1.0, sleep=
                 asked += 1
                 sure = not (loose or wide or spot.get("near"))  # a small town with few such jobs gets padded with any job
                 try:
-                    found = ask(role, {**spot, "brief": not sure}, get, send, profile)
+                    # `own` marks one of your own titles at home: the searches worth reading past the first page.
+                    found = ask(role, {**spot, "own": not (wide or spot.get("near")), "days": days}, get, send, profile)
                     row = 0
                 except Exception:
                     failed, row = failed + 1, row + 1
@@ -604,18 +626,19 @@ def search(profile, fetch=ingest.fetch, post=ingest.post_json, pause=1.0, sleep=
         got, failed = [], 0
         for link in links:
             try:
-                got += boards.jobs(boards.board(link), profile, paced(fetch), paced(post))
+                got += boards.jobs(boards.board(link), profile, paced(fetch, pause), paced(post, pause))
             except Exception:
                 failed += 1
         return "Company sites", got, len(links), failed
 
     chosen = [s for s in SOURCES if sources is None or s[0] in sources]
     links = [c for c in profile.get("companies") or [] if sources is None or "boards" in sources] if roles else []
-    with ThreadPoolExecutor(max_workers=max(1, len(chosen) + 1)) as pool:
-        # A company's own page comes first: when a job is there and on a job site, the one from the employer stays.
-        own = pool.submit(run_boards, links) if links else None
-        results = list(pool.map(run, chosen))
-        results = ([own.result()] if own else []) + results
+    pool = ThreadPoolExecutor(max_workers=max(1, len(chosen) + 1))
+    # A company's own page comes first: when a job is there and on a job site, the one from the employer stays.
+    tasks = ([(pool.submit(run_boards, links), "Company sites")] if links else []) + [(pool.submit(run, s), s[1]) for s in chosen]
+    wait([t for t, _ in tasks], timeout=limit)
+    pool.shutdown(wait=False, cancel_futures=True)  # a site that hangs is left behind, not waited for
+    results = [t.result() if t.done() else (name, [], 1, 1) for t, name in tasks]
 
     ids, seen, out, kept = set(), Seen(), [], {}
     for name, got, _, _ in results:
@@ -648,6 +671,8 @@ def read(find, fetch=ingest.fetch):
     from . import boards
     if find.get("source") == "Jobfinder.lu":
         return jobfinder_text(fetch(find["link"]))
+    if find.get("source") == "Silicon Luxembourg":
+        return ingest.parse_posting(fetch(find["link"], SLOW_TIMEOUT), find["link"]).get("text") or ""
     if around := NOT_THE_POSTING.get(find.get("source")):
         soup = BeautifulSoup(fetch(find["link"]), "html.parser")
         for part in soup.select(around):
@@ -672,7 +697,10 @@ def gone(find, fetch=ingest.fetch):
         return getattr(e.response, "status_code", 0) in (404, 410)
     except Exception:
         return False
-    return bool(CLOSED.search(html or ""))
+    soup = BeautifulSoup(html or "", "html.parser")
+    for part in soup(["script", "style", "template"]):
+        part.decompose()  # a site keeps the sentence "this job has expired" in its scripts for every page, live or not
+    return bool(CLOSED.search(soup.get_text(" ")))
 
 
 class Finds:

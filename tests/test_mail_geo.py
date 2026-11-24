@@ -3,6 +3,7 @@ import sqlite3
 from email.message import EmailMessage
 
 from conftest import signed_in
+from fastapi.testclient import TestClient
 
 from shortlist import geo, mail
 from shortlist.score import explain
@@ -241,3 +242,70 @@ def test_map_and_travel_times(tmp_path):
     c.get("/api/jobs/a/travel")
     assert len(calls) == n, "routes are kept, not asked for again"
     assert c.get("/api/jobs/b/travel").json()["modes"] == {}
+
+
+def test_a_company_is_looked_for_under_every_name_it_goes_by():
+    assert mail.names("PwC Luxembourg") == ["PwC Luxembourg", "PwC"]
+    assert mail.names("Deloitte Tax & Consulting S.A R.L.") == ["Deloitte Tax & Consulting S.A R.L.", "Deloitte Tax & Consulting", "Deloitte"]
+    assert mail.names("Banque de Luxembourg") == ["Banque de Luxembourg"], "what is left must still be a name"
+    assert mail.names("Luxembourg Institute of Science and Technology (LIST)")[1:] == ["Luxembourg Institute of Science and Technology"]
+    answer = mail.parse_message(1, raw(1, "anna@northwind.example", ME, "Next steps",
+                                       "Hi, are you free on Tuesday to talk about the Junior Data Analyst role?"))
+    assert mail.evidence([], [answer], ME) == [] and mail.evidence([], [answer], ME, role="Junior Data Analyst (m/f/d)")[0]["kind"] == "reply", \
+        "a mail that names the job is an answer, even without the usual words"
+
+
+def test_no_answer_goes_unseen_and_a_helper_reads_mail_only_when_allowed(tmp_path):
+    box = FakeImap([
+        (2, True, raw(2, ME, "jobs@pwc.example", "Application", "Dear PwC team, attached my CV.", day="Tue, 04 Nov 2026 09:00:00 +0100")),
+        (3, False, raw(3, "talent@pwc.example", ME, "Thank you", "Dear Yann, thank you for your application at PwC.", day="Thu, 06 Nov 2026 09:00:00 +0100")),
+        (4, False, raw(4, "hr@fabrikam.example", ME, "Your application", "We received your application and will come back to you.")),
+        (5, False, raw(5, "news@shop.example", ME, "Winter sale", "Everything must go.")),
+    ])
+    a = create_app(tmp_path / "m.db", fetch=None, wiki_get=None, geo_get=None, imap_factory=box, env={})
+    c = signed_in(a)
+    c.put("/api/settings", json={"mail_address": ME, "mail_password": "right"})
+    jid = c.post("/api/jobs", json={"company": "PwC Luxembourg", "role": "Junior AI Engineer"}).json()["id"]
+    got = c.post("/api/mail/check").json()
+    assert (got["applied"], got["replies"]) == (2, 0), "found although the mails say PwC and the job says PwC Luxembourg"
+    inbox = c.get("/api/mails?all=true").json()
+    assert [m["kind"] for m in inbox["mails"]] == ["confirmation", "sent"]
+    assert [m["subject"] for m in inbox["loose"]] == ["Your application"], "an answer no saved job claims is kept, the newsletter is not"
+    c.post("/api/mail/check")
+    assert len(c.get("/api/mails").json()["loose"]) == 1, "and kept once"
+    c.post("/api/mails/loose/dismiss", json={"msgid": inbox["loose"][0]["msgid"]})
+    assert c.get("/api/mails").json()["loose"] == []
+
+    mama = TestClient(a)
+    token = c.post("/api/people/invite", json={"name": "Mama"}).json()["token"]
+    mama.post("/api/auth/join", json={"token": token})
+    seen = mama.get(f"/api/jobs/{jid}").json()
+    assert seen["mails"] == [] and mama.get("/api/mails").status_code == 403
+    assert {e["kind"] for e in seen["events"]} >= {"Email sent", "Applied"}
+    assert not any("Application" in e["text"] or "Thank you" in e["text"] for e in seen["events"]), \
+        "she sees that you applied, not the words of the mails"
+    uid = next(p["id"] for p in c.get("/api/people").json() if p["name"] == "Mama")
+    assert mama.post(f"/api/people/{uid}/mail", json={"allow": True}).status_code == 403, "only you decide that"
+    assert c.post(f"/api/people/{uid}/mail", json={"allow": True}).json()["seesMail"] is True
+    assert mama.get("/api/me").json()["seesMail"] is True and len(mama.get("/api/mails?all=true").json()["mails"]) == 2
+    assert len(mama.get(f"/api/jobs/{jid}").json()["mails"]) == 2
+    assert mama.post("/api/mails/seen", json={"jobId": jid}).status_code == 403 and mama.get("/api/letters").status_code == 403
+    c.post(f"/api/people/{uid}/mail", json={"allow": False})
+    assert mama.get("/api/mails").status_code == 403
+
+
+def test_the_spam_folder_is_searched_for_answers_too():
+    class WithSpam(FakeImap):
+        def list(self):
+            ok, rows = super().list()
+            return ok, rows + [b'(\\HasNoChildren \\Junk) "/" "[Gmail]/Spam"']
+
+        def uid(self, cmd, *args):
+            if cmd == "SEARCH" and self.folder == "[Gmail]/Spam":
+                return "OK", [b"9" if args[0] == "TEXT" and "Contoso" in args[1] else b""]
+            if cmd == "FETCH" and self.folder == "[Gmail]/Spam":
+                return "OK", [(b"1 (BODY[] {n}", raw(9, "hr@contoso.example", ME, "Interview", "We would like to invite you to an interview at Contoso."))]
+            return super().uid(cmd, *args)
+    with mail.Mailbox(ME, "right", factory=WithSpam([(3, False, raw(3, "hr@contoso.example", ME, "Your application at Contoso", "Thank you."))])) as box:
+        assert sorted(m.subject for m in box.about("Contoso", sent=False)) == ["Interview", "Your application at Contoso"]
+        assert box.about("Contoso", sent=True) == []

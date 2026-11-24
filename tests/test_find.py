@@ -189,7 +189,7 @@ def test_search_reads_result_cards_once_each():
     out = discover.search({"roles": ["Data Scientist", "Data Analyst"], "where": ["Luxembourg"], "levels": ["intern", "junior"]},
                           fetch=lambda url: asked.append(url) or page, sleep=lambda s: None, sources=["linkedin"])
     assert len(out) == 2 and len(asked) == 9, "the same job under several searches counts once"
-    assert "keywords=Data+Scientist" in asked[0] and "location=Luxembourg" in asked[0] and "f_E=1%2C2%2C3" in asked[0]
+    assert "keywords=Data+Scientist" in asked[0] and "location=Luxembourg" in asked[0] and "f_TPR=r2592000" in asked[0]
     assert [u.split("keywords=")[1].split("&")[0] for u in asked] == [
         "Data+Scientist", "Data+Analyst", "AI+Engineer", "Machine+Learning", "Business+Intelligence", "Analyste+de+donn%C3%A9es",
         "Data+internship", "stage+Data", "junior+Data"]
@@ -224,9 +224,63 @@ def test_search_says_so_when_nothing_answers():
         raise AssertionError("expected an error")
     assert sum("jobs.lu" in u for u in asked) == 2, "a site that failed twice running is not asked a third time"
     asked.clear()
-    discover.search({"roles": ["Data Scientist"], "where": ["Luxembourg"]}, fetch=lambda url: asked.append(url) or "", sleep=lambda s: None,
-                    sources=["silicon"])
-    assert len(asked) == 1 and "q=Data+Scientist" in asked[0], "a slow site is asked for your own job titles only"
+    discover.search({"roles": ["Data Scientist"], "where": ["Luxembourg"]}, sleep=lambda s: None, sources=["silicon"],
+                    fetch=lambda url, timeout: asked.append((url, timeout)) or "")
+    assert len(asked) == 1 and "q=Data+Scientist" in asked[0][0], "a slow site is asked for your own job titles only"
+    assert asked[0][1] == 75, "and given the time it needs"
+
+
+def test_linkedin_is_read_until_a_page_has_little_of_what_you_asked_for():
+    asked, naps = [], []
+
+    def fetch(url):
+        asked.append(url)
+        start = int(url.split("start=")[1])
+        names = ["Data Analyst"] * 10 if start == 0 else ["Data Analyst"] * 2 + ["Accountant"] * 8
+        return "".join(card(start + i, f"{name} {start + i}", f"Co {start + i}") for i, name in enumerate(names))
+    out = discover.search({"roles": ["Data Analyst"], "where": ["Luxembourg"], "border": True}, fetch=fetch, sleep=naps.append,
+                          sources=["linkedin"], days=7)
+    home = [u for u in asked if "keywords=Data+Analyst&location=Luxembourg&" in u]
+    assert [u.split("start=")[1] for u in home] == ["0", "10"], "the second page had two analysts in ten: the rest is not worth asking for"
+    assert all("f_TPR=r604800" in u and "f_E" not in u for u in asked), "the last week; the level filter does nothing there"
+    assert sum("location=Trier%2C+Germany" in u for u in asked) == 1, "a town abroad goes with its country, one page"
+    assert len(out) == 20 and set(naps) == {3.0}
+
+
+def test_eures_is_read_to_the_end_of_the_month_for_your_own_titles():
+    pages = []
+
+    def post(url, body):
+        pages.append((body["keywords"][0]["keyword"], body["page"]))
+        if body["page"] == 3:
+            raise RuntimeError("busy")
+        return json.dumps({"numberRecords": 180, "jvs": [{"id": f"e{len(pages)}", "title": "Data Scientist", "employer": {"name": f"Co {len(pages)}"}}]})
+    out = discover.search({"roles": ["Data Scientist"], "where": ["Luxembourg"]}, post=post, sleep=lambda s: None, sources=["eures"])
+    assert pages == [("Data Scientist", 1), ("Data Scientist", 2), ("Data Scientist", 3), ("AI Engineer", 1), ("Machine Learning", 1)]
+    assert len(out) == 4, "a later page that fails only means fewer results"
+
+
+def test_a_site_that_hangs_is_not_waited_for():
+    import threading
+    free, report = threading.Event(), {}
+    out = discover.search({"roles": ["Data Scientist"], "where": ["Luxembourg"]}, fetch=lambda url: free.wait(20) and "",
+                          post=lambda url, body: json.dumps(EURES), sleep=lambda s: None, sources=["jobs_lu", "eures"], report=report, limit=0.5)
+    free.set()
+    assert [f["source"] for f in out] == ["EURES"] and report["jobs.lu"] == {"found": 0, "ok": False} and report["EURES"]["ok"]
+
+
+def test_the_whole_month_is_searched_once_a_week_and_when_the_profile_changes(tmp_path):
+    asked = []
+    c = signed_in(create_app(tmp_path / "a.db", fetch=lambda url, *a: asked.append(url) or "", post=lambda url, body: "{}", wiki_get=None,
+                             geo_get=None, env={}))
+
+    def period(roles):
+        asked.clear()
+        c.put("/api/settings", json={"profile": {"roles": roles, "where": "Luxembourg"}})
+        c.post("/api/finds/search")
+        return {int(u.split("f_TPR=r")[1].split("&")[0]) // 86400 for u in asked if "f_TPR" in u}
+    assert period("Data Scientist") == {30} and period("Data Scientist") == {7}, "everything older than a week was seen last time"
+    assert period("Data Analyst") == {30}, "a new job title has a month to catch up on"
 
 
 JOBS_LU = """<article class="job-list-item" id="job-id-501"><span class="date"> 1 Day Ago </span>
@@ -423,6 +477,7 @@ def test_xing_and_hellowork_cards_are_read():
     assert (x[0]["posted"], x[0]["source"]) == ("2026-11-14", "XING")
     assert x[0]["link"] == "https://de.moovijob.com/x/ai?utm=1" and x[0]["id"].startswith("xing-")
     assert (x[1]["id"], x[1]["link"], x[1]["location"]) == ("xing-158896874", "https://www.xing.com/jobs/trier-data-analyst-158896874", "")
+    assert discover._days_ago(["Full-time", "4 days ago"], today) == "2026-11-17" and discover._days_ago(["Yesterday"], today) == "2026-11-20"
     h = discover.parse_hellowork("""<li data-id-storage-item-id="85091539"><input name="title" value="Data Scientist H/F">
         <input name="company" value="WORKPLACE">
         <p>Data Scientist H/F</p><p>WORKPLACE</p><p>Luxembourg</p><p>CDI</p><p>il y a 2 semaines</p></li><li data-id-storage-item-id="1"></li>""", today)
@@ -456,7 +511,7 @@ def test_towns_across_the_border_are_asked_only_when_wanted():
         discover.search(p, fetch=lambda url: asked.append(url) or page, sleep=lambda s: None, sources=["linkedin"])
         return [u.split("location=")[1].split("&")[0] for u in asked]
     assert set(places(prof)) == {"Luxembourg"}
-    assert places({**prof, "border": True}) == ["Luxembourg"] * 3 + ["Trier", "Saarbr%C3%BCcken", "Metz", "Arlon"], \
+    assert places({**prof, "border": True}) == ["Luxembourg"] * 3 + ["Trier%2C+Germany", "Saarbr%C3%BCcken%2C+Germany", "Metz%2C+France", "Arlon%2C+Belgium"], \
         "there only the job title itself is searched"
     spots = lambda key, scope: [s["place"] for s in discover._spots(key, scope, ["Luxembourg"], True)]
     assert spots("stepstone", "de") == ["Trier", "Saarbrücken"] and spots("hellowork", "country") == ["Luxembourg", "Metz"]
@@ -508,6 +563,8 @@ def test_a_posting_that_was_taken_down_leaves_the_list(tmp_path):
     assert discover.gone(f, missing) and not discover.gone(f, busy), "a site that is busy says nothing about the job"
     assert discover.gone(f, lambda url: "<figcaption>No longer accepting applications</figcaption>")
     assert not discover.gone(f, lambda url: "<h1>Data Scientist</h1>") and not discover.gone(f, lambda url: 1 / 0)
+    assert not discover.gone(f, lambda url: '<h1>Data Scientist</h1><script>{"gone": "Cette offre n\'est plus disponible"}</script>'), \
+        "the words for a closed job, kept in the page's script for when they are needed"
 
     state = {"down": False}
 

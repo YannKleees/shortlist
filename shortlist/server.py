@@ -54,6 +54,8 @@ HELPER = [("GET", r"/api/status"), ("GET", r"/api/calendar"),
           ("POST", r"/api/jobs/add"),
           ("POST", r"/api/jobs/import-link"), ("POST", r"/api/jobs/[^/]+/notes"), ("GET|PUT", r"/api/me"),
           ("POST|DELETE", r"/api/push/subscribe"), ("POST", r"/api/push/test"), ("POST", r"/api/auth/logout")]
+MAIL_READER = [("GET", r"/api/mails")]  # and for a helper the owner lets read the mails
+MAIL_EVENT = re.compile(r"From your mail: |Confirmation: |From \S*: ")  # how a line of the timeline that came from a mail begins
 
 
 def _match(rules, method, path):
@@ -99,7 +101,8 @@ def clean_profile(p):
 
 
 def user_api(u):
-    return {"id": u["id"], "name": u["name"], "role": u["role"], "hasPassword": bool(u.get("password")), "lastSeen": u.get("last_seen", "")}
+    return {"id": u["id"], "name": u["name"], "role": u["role"], "hasPassword": bool(u.get("password")), "lastSeen": u.get("last_seen", ""),
+            "seesMail": u["role"] == "owner" or bool(u.get("sees_mail"))}
 
 
 def _clean_line(s):
@@ -257,7 +260,7 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
         user = request.state.user
         if not user:
             return JSONResponse({"detail": "Please sign in."}, status_code=401)
-        if user["role"] != "owner" and not _match(HELPER, method, path):
+        if user["role"] != "owner" and not _match(HELPER + (MAIL_READER if user.get("sees_mail") else []), method, path):
             return JSONResponse({"detail": "Only the account owner can do this."}, status_code=403)
         return await call_next(request)
 
@@ -369,6 +372,13 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
             raise HTTPException(404, "Person not found.")
         return {"token": db.new_invite(con, u["name"], u["role"], user_id=uid), "days": db.INVITE_DAYS}
 
+    @app.post("/api/people/{uid}/mail")
+    def let_read_mail(uid: int, payload: dict = Body(...)):
+        if not db.get_user(con, uid):
+            raise HTTPException(404, "Person not found.")
+        db.set_sees_mail(con, uid, bool(payload.get("allow")))
+        return user_api(db.get_user(con, uid))
+
     @app.delete("/api/people/{uid}")
     def remove_person(request: Request, uid: int):
         if uid == request.state.user["id"]:
@@ -415,8 +425,11 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
         m = model()
         key = setting("anthropic_key") or env.get("ANTHROPIC_API_KEY", "")
         cache_key = (m.provider, m.model, m.url, bool(key))
-        if llm_seen.get("key") != cache_key or time.time() - llm_seen.get("at", 0) > 30:
+        if llm_seen.get("key") != cache_key:
             llm_seen.update(key=cache_key, at=time.time(), value=m.status())
+        elif time.time() - llm_seen.get("at", 0) > 30:  # answer with what was seen last and look again behind the scenes
+            llm_seen["at"] = time.time()
+            threading.Thread(target=lambda: llm_seen.update(value=m.status()), daemon=True).start()
         return {
             **base,
             "llm": {**llm_seen["value"], "model": m.model, "label": m.label, "url": m.url, "provider": m.provider,
@@ -428,7 +441,8 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
             "languages": ", ".join(spoken()),
             "lookingFor": setting("looking_for", LOOKING_FOR),
             "profile": {**profile(), "degrees": [brief.degree_label(d) + ("" if d["done"] else " (in progress)") for d in brief.degrees(cv_text())]},
-            "finds": {"new": len(finds.new()), "at": setting("finds_at")},
+            "finds": {"new": sum(1 for f in finds.new() if worth_reading(f)), "at": setting("finds_at")},
+            "calendar": bool(calendar_entries(False)),  # Jobs shows the way to the calendar once something is in it
             "review": _json(setting("cv_review"), None),
             "mail": {"address": setting("mail_address"), "ready": bool(setting("mail_address") and setting("mail_password")),
                      "lastCheck": setting("mail_last_check"), "last": _json(setting("mail_last_result", "{}"), {})},
@@ -617,8 +631,13 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
         return [to_api(j) for j in db.list_jobs(con)]
 
     @app.get("/api/jobs/{jid}")
-    def get_job(jid: str):
-        return detail(jid)
+    def get_job(request: Request, jid: str):
+        d, u = detail(jid), request.state.user
+        if u["role"] != "owner" and not u.get("sees_mail"):
+            # Someone who helps sees that a company answered, not what it wrote.
+            d["mails"] = []
+            d["events"] = [{**e, "text": ""} if MAIL_EVENT.match(e.get("text") or "") else e for e in d["events"]]
+        return d
 
     @app.post("/api/jobs")
     def create_job(payload: dict = Body(...)):
@@ -830,6 +849,10 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
 
     find_lock = threading.Lock()
 
+    def worth_reading(f):
+        # What the number next to Find counts: not a weak fit, and not posted more than a month ago.
+        return f["fit"] != "Stretch" and not ("" < (f["posted"] or "")[:10] < (date.today() - timedelta(days=30)).isoformat())
+
     def find_api(f):
         d = {k: f[k] for k in ("id", "title", "company", "location", "link", "source", "posted", "score", "fit")}
         facts = _json(f["facts"], None)
@@ -962,9 +985,16 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
 
     def run_search(p):
         """Ask the job sites and keep what is new. Returns the ids that were added and how many listings came back."""
-        report = {}
-        found = discover.search(p, fetch=fetch, post=post, report=report)
+        # The whole month is searched once a week, and at once when what you look for changed. In between, the last
+        # week is enough: everything older was seen already.
+        report, asked, deep = {}, [p["roles"], p["levels"], p["where"], p["border"]], _json(setting("finds_deep"), {})
+        week_ago = (datetime.fromisoformat(db.now()) - timedelta(days=discover.FRESH_DAYS)).isoformat()
+        fresh = deep.get("for") == asked and deep.get("at", "") > week_ago
+        found = discover.search(p, fetch=fetch, post=post, report=report, days=discover.FRESH_DAYS if fresh else discover.DEEP_DAYS,
+                                pause=1.0 if fetch is ingest.fetch else 0)  # the pause is for the real sites
         added = keep(found, p)
+        if not fresh:
+            db.set_setting(con, "finds_deep", json.dumps({"at": db.now(), "for": asked}))
         db.set_setting(con, "finds_at", db.now())
         db.set_setting(con, "finds_sources", json.dumps(report))
         copies = fold_twins()
@@ -1200,12 +1230,22 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
                 for j in db.list_jobs(con):
                     if j["status"] not in OPEN or not j["company"].strip():
                         continue
-                    for e in mail.evidence(box.find(j["company"], sent=True), box.find(j["company"], sent=False), addr):
+                    for e in mail.evidence(box.about(j["company"], sent=True), box.about(j["company"], sent=False), addr, role=j["role"]):
                         if db.mail_seen(con, e["msgid"], j["id"]):
                             continue
                         kind = apply_evidence(j, e)
                         db.mark_mail_seen(con, e["msgid"], j["id"])
                         result["applied" if kind in ("sent", "confirmation") else "replies"] += 1
+                # The net under all of this: a new mail that reads like an answer to an application and that no job
+                # claimed is kept on the Mail screen, so a company saved under another name does not go unseen.
+                loose = _json(setting("mail_loose"), [])
+                for m in msgs:
+                    if not alerts[m.msgid] and mail.looks_like_an_answer(m, addr) and not db.mail_known(con, m.msgid) \
+                            and m.msgid not in [x["msgid"] for x in loose]:
+                        loose.append({"msgid": m.msgid, "date": m.date, "sender": m.sender, "senderName": m.sender_name, "subject": m.subject,
+                                      "body": mail.readable(m.text, 300)})
+                        owners_notify("A mail that looks like an answer", m.subject[:140], url="/#/mail", tag="mail-loose", kind="reply")
+                db.set_setting(con, "mail_loose", json.dumps([x for x in loose if not db.mail_known(con, x["msgid"])][-40:]))
         except imaplib.IMAP4.error:
             result = {"ok": False, "message": "Gmail refused the login. Check the address and the app password (not your normal password)."}
         except OSError:
@@ -1287,7 +1327,8 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
 
     @app.get("/api/calendar")
     def calendar(request: Request):
-        return {"today": date.today().isoformat(), "entries": calendar_entries(request.state.user["role"] == "owner")}
+        u = request.state.user
+        return {"today": date.today().isoformat(), "entries": calendar_entries(u["role"] == "owner" or bool(u.get("sees_mail")))}
 
     @app.get("/api/letters")
     def all_letters():
@@ -1310,7 +1351,13 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
     @app.get("/api/mails")
     def mails(all: bool = False):
         # Replies, interview invitations and rejections; with all=true also the mails you sent.
-        return {"unseen": db.unseen_mails(con), "mails": [mail_api(m) for m in db.list_mails(con, received_only=not all)]}
+        return {"unseen": db.unseen_mails(con), "mails": [mail_api(m) for m in db.list_mails(con, received_only=not all)],
+                "loose": [mail_api(m) for m in reversed(_json(setting("mail_loose"), []))]}
+
+    @app.post("/api/mails/loose/dismiss")
+    def dismiss_loose(payload: dict = Body(...)):
+        db.set_setting(con, "mail_loose", json.dumps([x for x in _json(setting("mail_loose"), []) if x["msgid"] != payload.get("msgid")]))
+        return {"ok": True}
 
     @app.post("/api/mails/seen")
     def mails_seen(payload: dict = Body(default={})):

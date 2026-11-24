@@ -115,7 +115,7 @@ def test_the_search_reads_career_pages_first_and_more_than_one_page_of_linkedin(
     assert sum("keywords=Data+Scientist" in u for u in asked) == 2, "a page that is not full is the last one"
     assert len(out) == 14 and out[0]["source"] == "Company site", "the employer's own posting stays, the copy on LinkedIn goes"
     assert report == {"Company sites": {"found": 1, "ok": True}, "LinkedIn": {"found": 13, "ok": True}}
-    assert naps == [1.0] * 3, "a pause between any two requests to the same site: the other names of the job get one page each"
+    assert naps == [3.0] * 3, "a longer pause between two requests to LinkedIn: the other names of the job get one page each"
 
 
 def test_a_busy_site_gets_one_more_try(monkeypatch):

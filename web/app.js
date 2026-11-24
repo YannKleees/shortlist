@@ -1,4 +1,4 @@
-// Sift: one page app. Routes live in the hash: #/, #/find, #/calendar, #/mail, #/me/<part>, #/settings/<part>, #/job/<id>,
+// Sift: one page app. Routes live in the hash: #/, #/find, #/calendar, #/mail (both reached from Jobs), #/me/<part>, #/settings/<part>, #/job/<id>,
 // #/job/<id>/letter, #/join/<token>.
 import { STATUSES, RELATIONS, GROUPS, WORK_SETUPS, sortJobs, isFollowUpDue, todayISO, addDays, searchJobs, nextAction, payPerYear, parseSearch } from "./logic.js";
 
@@ -47,6 +47,7 @@ const icon = (name, cls = "") => `<svg class="${cls}" viewBox="0 0 24 24" fill="
 const BRAND_MARK = `<svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5.6" width="14" height="3.1" rx="1.55"/><rect x="8" y="10.6" width="8" height="3.1" rx="1.55"/><circle cx="12" cy="17.6" r="2.1"/></svg>`;
 const state = { live: "", ctl: new AbortController(), mails: [], unseen: 0, openMail: false, user: null, needsSetup: false, status: null, jobs: [], loaded: false, group: store.get("group") || "active", job: null, painted: false, lastJob: null };
 const isOwner = () => state.user?.role === "owner";
+const seesMail = () => isOwner() || Boolean(state.user?.seesMail);  // you, and the people you let read your mails
 const ownerName = () => state.status?.firstName || "them";
 
 // Talking to the server
@@ -133,12 +134,13 @@ function transition(update) {
 }
 
 // Deeper screens slide in from the right and back out to the right; tabs move sideways in tab bar order.
-const TAB_ORDER = { jobs: 0, find: 1, calendar: 2, mail: 3, inbox: 3, me: 4, you: 5, settings: 5 };
+const TAB_ORDER = { jobs: 0, calendar: 0, mail: 0, inbox: 0, find: 1, me: 2, you: 3, settings: 3 };
+const UNDER_JOBS = ["calendar", "mail", "inbox"];  // screens one step into Jobs, not tabs of their own
 const wide = () => matchMedia("(min-width: 860px)").matches;
 function setDirection(r) {
   // On a phone a part of Settings is a screen of its own, one step deeper. On a wide screen it sits beside the list.
   const part = (r.name === "settings" || r.name === "you") && r.id && !wide();
-  const now = { depth: r.name === "job" ? (r.sub === "letter" ? 2 : 1) : part || (r.name === "find" && r.id) ? 1 : 0, tab: TAB_ORDER[r.name] ?? 0 };
+  const now = { depth: r.name === "job" ? (r.sub === "letter" ? 2 : 1) : part || UNDER_JOBS.includes(r.name) ? 1 : 0, tab: TAB_ORDER[r.name] ?? 0 };
   const was = state.place || now;
   document.documentElement.dataset.nav = now.depth > was.depth ? "forward" : now.depth < was.depth ? "back"
     : now.tab > was.tab ? "right" : now.tab < was.tab ? "left" : "fade";
@@ -159,15 +161,15 @@ async function route() {
   if (r.name === "add") { history.replaceState(null, "", "#/"); renderJobs(); return openAdd(); }
   // Documents and Portfolio were two screens once; old links land on the one they became.
   if (r.name === "docs" || r.name === "portfolio") { history.replaceState(null, "", r.name === "docs" ? "#/me/cv" : "#/me"); return route(); }
+  if (r.name === "find" && r.id === "market") { history.replaceState(null, "", "#/me/market"); return route(); }  // Market moved into Profile
   closeSheet();
   setDirection(r);
   if (r.name === "job" && r.sub === "letter" && isOwner()) return renderLetter(r.id);
   if (r.name === "job") return showJob(r.id);
   // The update itself is synchronous (a skeleton first), so the transition never waits on the network.
-  if (r.name === "find" && r.id === "market" && isOwner()) return transition(() => { renderMarket(); });
   if (r.name === "find" && isOwner()) return transition(() => { renderFind(); });
   if (r.name === "calendar") return transition(() => { renderCalendar(); });
-  if ((r.name === "mail" || r.name === "inbox") && isOwner()) return transition(() => { renderInbox(); });
+  if ((r.name === "mail" || r.name === "inbox") && seesMail()) return transition(() => { renderInbox(); });
   if (r.name === "me" && isOwner()) return transition(() => { renderMe(); });
   if (r.name === "you" || r.name === "settings") return transition(() => { renderYou(r.id || "", state.screen !== "you"); });
   return transition(renderJobs);
@@ -189,17 +191,16 @@ const SIEVE = `<svg class="sieve" viewBox="0 0 160 136" fill="none" stroke="curr
 // flickers or shifts, and the marker of the screen you are on can slide from one name to the next.
 function shell() {
   const owner = isOwner(), newFinds = state.status?.finds?.new || 0;
-  const badge = key => key === "inbox" ? `<span class="badge num" data-badge ${state.unseen ? "" : "hidden"}>${state.unseen}</span>`
+  const badge = key => key === "jobs" ? `<span class="badge num" data-badge ${state.unseen ? "" : "hidden"}>${state.unseen}</span>`
     : key === "find" ? `<span class="nav-count num" data-count-find ${newFinds ? "" : "hidden"}>${newFinds}</span>` : "";
   const nav = (key, href, label) => `<a data-nav="${key}" href="${href}">${label}${badge(key)}</a>`;
-  const ic = (key, href, label, cls = "") => `<a class="notch-icon ${cls}" data-nav="${key}" href="${href}" aria-label="${label}" title="${label}">${icon(key === "you" ? "gear" : key)}</a>`;
+  const ic = (key, href, label) => `<a class="notch-icon" data-nav="${key}" href="${href}" aria-label="${label}" title="${label}">${icon(key === "you" ? "gear" : key)}</a>`;
   const tab = (key, href, label, name) => `<a class="tab" data-nav="${key}" href="${href}">${icon(name)}<span>${label}</span>${badge(key)}</a>`;
   return `
     <header class="topbar"><div class="wrap">
       <a class="brand" href="#/" aria-label="Sift, your jobs">${BRAND_MARK}<span>Sift</span></a>
       <span class="notch-live" role="status" ${state.live ? "" : "hidden"}>${esc(state.live || "")}</span>
-      <nav class="nav-desktop" aria-label="Main"><span class="nav-pill" aria-hidden="true"></span>${nav("jobs", "#/", "Jobs")}${owner ? nav("find", "#/find", "Find") : ""}${nav("calendar", "#/calendar", "Calendar")}${owner ? nav("inbox", "#/mail", "Mail") + nav("me", "#/me", "Profile") : ""}</nav>
-      ${owner ? ic("me", "#/me", "Profile", "mob-only") : ""}
+      <nav class="nav-desktop" aria-label="Main"><span class="nav-pill" aria-hidden="true"></span>${nav("jobs", "#/", "Jobs")}${owner ? nav("find", "#/find", "Find") : ""}${owner ? nav("me", "#/me", "Profile") : ""}</nav>
       ${owner ? "" : ic("you", "#/settings", "Settings")}
       <button class="notch-add desk-only" type="button" data-add aria-label="Add a job">${icon("plus")}<span>Add job</span></button>
     </div></header>
@@ -208,8 +209,7 @@ function shell() {
       ${tab("jobs", "#/", "Jobs", "jobs")}
       ${owner ? tab("find", "#/find", "Find", "find") : ""}
       <button class="tab-add" type="button" data-add aria-label="Add a job">${icon("plus")}</button>
-      ${tab("calendar", "#/calendar", "Calendar", "calendar")}
-      ${owner ? tab("inbox", "#/mail", "Mail", "mail") : ""}
+      ${owner ? tab("me", "#/me", "Profile", "me") : ""}
     </nav>`;
 }
 
@@ -230,7 +230,7 @@ function frame(active, body) {
   main.innerHTML = body;
   $("main.screen", root).replaceWith(main);
   // For the owner Settings is reached from Profile, so Profile stays marked while they are in it.
-  const on = active === "you" && isOwner() ? "me" : active === "market" ? "find" : active;
+  const on = active === "you" && isOwner() ? "me" : UNDER_JOBS.includes(active) ? "jobs" : active;
   $$("[data-nav]", root).forEach(a => a.dataset.nav === on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   placePill();
   const dir = document.documentElement.dataset.nav;
@@ -366,12 +366,20 @@ function card(j, i) {
   </a>`;
 }
 
+// Nothing waits for an answer: then the next thing to do is the best job you have not applied to yet.
+function nextUp() {
+  const todo = sortJobs(state.jobs.filter(j => GROUPS.active.includes(j.status)));  // the same order as the list below
+  if (!todo.length) return "All caught up.";
+  const j = todo[0], name = [j.role, j.company].filter(Boolean).join(" at ") || "the first one";
+  return `${plural(todo.length, "job")} to apply to. Start with <a class="link" href="#/job/${encodeURIComponent(j.id)}">${esc(name)}</a>.`;
+}
+
 function summaryLine() {
   const due = state.jobs.filter(j => isFollowUpDue(j)).length;
   const waiting = state.jobs.filter(j => j.cvSent && !j.repliedOn && GROUPS.progress.includes(j.status)).length;
   if (!state.jobs.length) return "Nothing saved yet.";
-  return [state.unseen && `<a href="#/inbox" class="signal top">${plural(state.unseen, "new reply", "new replies")}</a>`, waiting && `${waiting} waiting for an answer`, due && `<span class="signal low">${plural(due, "follow up")} due</span>`]
-    .filter(Boolean).map(s => `<span style="white-space:nowrap">${s}</span>`).join(" · ") || "All caught up.";
+  return [state.unseen && `<a href="#/mail" class="signal top">${plural(state.unseen, "new reply", "new replies")}</a>`, waiting && `${waiting} waiting for an answer`, due && `<span class="signal low">${plural(due, "follow up")} due</span>`]
+    .filter(Boolean).map(s => `<span style="white-space:nowrap">${s}</span>`).join(" · ") || nextUp();
 }
 
 function installHint() {
@@ -383,12 +391,18 @@ function installHint() {
 
 const SEARCH_FROM = 6;  // a short list needs no search box
 
+// Calendar and Mail are not tabs: they appear beside the title once there is something in them.
+const hasMail = () => seesMail() && Boolean(state.mails.length || state.loose?.length || state.unseen);
+const sideLinks = () => `${state.status?.calendar ? `<a class="btn btn-quiet btn-sm" href="#/calendar">${icon("calendar")}Calendar</a>` : ""}
+  ${hasMail() ? `<a class="btn btn-quiet btn-sm" href="#/mail">${icon("mail")}Mail${state.unseen ? `<span class="badge num">${state.unseen}</span>` : ""}</a>` : ""}`;
+const paintSideLinks = () => { const el = $("#side-links"); if (el) el.innerHTML = sideLinks(); };
+
 function renderJobs() {
   const owner = isOwner();
   const counts = Object.fromEntries(Object.keys(GROUPS).map(g => [g, state.jobs.filter(j => GROUPS[g].includes(j.status)).length]));
   const head = owner
-    ? `<h1 class="title-xl">Jobs</h1><p class="muted" id="summary">${state.loaded ? summaryLine() : "&nbsp;"}</p>`
-    : `<h1 class="title-xl">Jobs for ${esc(ownerName())}</h1>
+    ? `<div class="head-row"><h1 class="title-xl">Jobs</h1><span class="head-links" id="side-links">${sideLinks()}</span></div><p class="muted" id="summary">${state.loaded ? summaryLine() : "&nbsp;"}</p>`
+    : `<div class="head-row"><h1 class="title-xl">Jobs for ${esc(ownerName())}</h1><span class="head-links" id="side-links">${sideLinks()}</span></div>
        <p class="muted" style="margin-top:8px">Found something? Tap ${icon("plus").replace("<svg", '<svg style="width:16px;height:16px;vertical-align:-2px"')} to send it. You see how well it fits right away.</p>`;
   frame("jobs", `
     <header class="screen-head">${head}</header>
@@ -564,13 +578,15 @@ const MAIL_KIND = { interview: ["Interview", "top"], reply: ["Reply", "good"], r
 const mailTag = m => { const [l, c] = MAIL_KIND[m.kind] || [m.kind, ""]; return `<span class="tag ${c}">${l}</span>`; };
 
 async function loadInbox() {
-  if (!isOwner()) return;
+  if (!seesMail()) return;
   const r = await api("/api/mails");
+  if (!isOwner()) r.unseen = 0;  // what is new is new for the person whose mail it is
   const grew = r.unseen > state.unseen;
-  state.mails = r.mails; state.unseen = r.unseen;
+  state.mails = r.mails; state.unseen = r.unseen; state.loose = r.loose || [];
   $$("[data-badge]").forEach(b => { b.textContent = r.unseen; b.hidden = !r.unseen; b.classList.toggle("new", grew); });
   const sum = $("#summary");
   if (sum && state.loaded) sum.innerHTML = summaryLine();
+  paintSideLinks();
 }
 
 async function markSeen(j) {
@@ -586,7 +602,7 @@ async function markSeen(j) {
 function jobMailBody(j) {
   const list = j.mails;
   if (!list) return '<div class="skeleton" style="height:60px"></div>';
-  if (!list.length) return `<p class="small muted">${state.status?.mail?.ready ? "No mail with this company yet. Sift checks your inbox every 10 minutes." : 'Connect your Gmail under <a href="#/settings/mail" class="link">Settings</a> and replies from this company show up here.'}</p>`;
+  if (!list.length) return `<p class="small muted">${!isOwner() ? "No mail with this company yet." : state.status?.mail?.ready ? "No mail with this company yet." : 'Connect your Gmail under <a href="#/settings/mail" class="link">Settings</a> and replies from this company show up here.'}</p>`;
   return list.map(m => {
     const who = m.kind === "sent" ? "You" : esc(m.senderName || m.sender);
     const reply = m.kind !== "sent" && m.sender ? `mailto:${encodeURIComponent(m.sender)}?subject=${encodeURIComponent(/^re:/i.test(m.subject) ? m.subject : `Re: ${m.subject}`)}` : "";
@@ -606,20 +622,38 @@ const MAIL_FILTERS = [["all", "All", () => true], ["reply", "Replies", m => m.ki
 
 async function renderInbox() {
   if (!state.status) await loadStatus().catch(() => {});  // opened first: without this it would offer to connect a connected mailbox
-  const ready = state.status?.mail?.ready;
-  frame("inbox", `<div class="screen-head" style="display:flex;align-items:end;justify-content:space-between;gap:12px">
-      <div><h1 class="title-xl">Mail</h1></div>
-      ${ready ? `<button class="btn btn-secondary btn-sm" type="button" data-check-mail>Check now</button>` : ""}</div>
+  const ready = !isOwner() || state.status?.mail?.ready;
+  frame("inbox", `<a class="back" href="#/">${icon("back")}Jobs</a><div class="screen-head" style="display:flex;align-items:end;justify-content:space-between;gap:12px">
+      <div><h1 class="title-xl">Mail</h1>${ready && isOwner() ? `<p class="small muted">${state.status.mail.lastCheck ? `Checked ${ago(state.status.mail.lastCheck)}` : "Not checked yet"}</p>` : ""}</div>
+      ${ready && isOwner() ? `<button class="btn btn-secondary btn-sm" type="button" data-check-mail>Check now</button>` : ""}</div>
     ${ready ? "" : `<div class="sec stack" style="margin-bottom:14px"><p class="title-md">Connect your Gmail</p>
       <p class="small muted">Then replies, invitations and rejections land here. Sift only reads your mail.</p>
       <a class="btn btn-primary" href="#/settings/mail" style="justify-self:start">Connect Gmail</a></div>`}
     <div class="chips" id="mail-filters" role="tablist" aria-label="Kind of mail"></div>
+    <div id="mail-loose"></div>
     <div id="inbox" class="mail-list">${'<div class="skeleton"></div>'.repeat(3)}</div>`);
   $("[data-check-mail]")?.addEventListener("click", async e => { e.currentTarget.disabled = true; await checkMail(); renderInbox(); }, { signal: state.ctl.signal });
   let all = [];
   try { await loadInbox(); all = (await api("/api/mails?all=true")).mails; } catch (ex) { toast(ex.message); }
-  const box = $("#inbox"), bar = $("#mail-filters");
+  const box = $("#inbox"), bar = $("#mail-filters"), loose = $("#mail-loose");
   if (!box) return;
+  // Mails that read like an answer to an application but belong to no saved job. Shown first: they are the ones that would be missed.
+  const paintLoose = () => {
+    loose.innerHTML = state.loose?.length ? `<h2 class="label loose-h">Not linked to a job</h2><div class="mail-list">${state.loose.map(m => `<div class="mail-item loose" data-msgid="${esc(m.msgid)}">
+      <span style="min-width:0;display:grid;gap:2px">
+        <span class="mail-head"><b>${esc(m.senderName || m.sender)}</b><span class="when num">${fmt(m.date)}</span></span>
+        <span class="mail-subject">${esc(m.subject || "(no subject)")}</span>
+        ${m.body ? `<span class="small muted clamp2">${esc(m.body)}</span>` : ""}
+        <span class="row-actions">${m.gmail ? `<a class="btn btn-sm btn-secondary" href="${esc(m.gmail)}" target="_blank" rel="noopener">Open in Gmail</a>` : ""}
+          ${isOwner() ? `<button class="btn btn-sm btn-quiet" type="button" data-loose-done>Not about a job</button>` : ""}</span>
+      </span></div>`).join("")}</div>` : "";
+  };
+  loose.addEventListener("click", async e => {
+    const b = e.target.closest("[data-loose-done]"), id = b?.closest("[data-msgid]").dataset.msgid;
+    if (!b) return;
+    try { await api("/api/mails/loose/dismiss", { method: "POST", json: { msgid: id } }); state.loose = state.loose.filter(m => m.msgid !== id); paintLoose(); } catch (ex) { toast(ex.message); }
+  });
+  paintLoose();
   const paint = () => {
     const key = state.mailFilter || "all", test = MAIL_FILTERS.find(f => f[0] === key)[2];
     bar.innerHTML = all.length ? MAIL_FILTERS.map(([k, label, t]) => { const n = all.filter(t).length;
@@ -650,17 +684,18 @@ const calMark = k => `<i class="cm ${k}" aria-hidden="true"></i>`;
 
 async function renderCalendar() {
   const owner = isOwner();
-  if (state.screen !== "calendar") frame("calendar", `<header class="screen-head"><h1 class="title-xl">Calendar</h1></header><div class="skeleton" style="height:320px"></div>`);
+  if (state.screen !== "calendar") frame("calendar", `<a class="back" href="#/">${icon("back")}Jobs</a><header class="screen-head"><h1 class="title-xl">Calendar</h1></header><div class="skeleton" style="height:320px"></div>`);
   let d;
   try { d = await api("/api/calendar"); } catch (ex) { toast(ex.message); return; }
   if (parseRoute().name !== "calendar") return;
   const cal = state.cal = { month: monthOf(d.today), day: null, ...(state.cal || {}), entries: d.entries, today: d.today };
   const next = d.entries.find(e => e.date >= d.today && ["interview", "call", "deadline", "followup"].includes(e.kind));
   frame("calendar", `
+    <a class="back" href="#/">${icon("back")}Jobs</a>
     <header class="screen-head" style="display:flex;align-items:end;justify-content:space-between;gap:12px">
       <div><h1 class="title-xl">Calendar</h1>
-        <p class="muted">${next ? `Next: ${esc(CAL_KIND[next.kind].toLowerCase())}${next.company ? ` at ${esc(next.company)}` : ""}, ${esc(dayName(next.date))}${next.time ? ` at ${next.time}` : ""}.`
-          : owner ? "Applications, answers and interviews, as they happen." : `What happens in ${esc(ownerName())}'s job search.`}</p></div>
+        ${next ? `<p class="muted">Next: ${esc(CAL_KIND[next.kind].toLowerCase())}${next.company ? ` at ${esc(next.company)}` : ""}, ${esc(dayName(next.date))}${next.time ? ` at ${next.time}` : ""}.</p>`
+          : owner ? "" : `<p class="muted">What happens in ${esc(ownerName())}'s job search.</p>`}</div>
       ${owner ? `<button class="btn btn-secondary btn-sm" type="button" data-plan>${icon("plus")}Add</button>` : ""}</header>
     <div class="cal-layout"><section class="cal" id="cal"></section><section id="agenda" class="agenda"></section></div>`);
   $("[data-plan]")?.addEventListener("click", () => openPlan());
@@ -723,7 +758,7 @@ function paintCalendar(dir = 0) {
     agenda.innerHTML = (ahead.length ? `<h2 class="label ag-title">Coming up</h2>${group(ahead)}` : "")
       + (past.length ? `<h2 class="label ag-title">${ahead.length ? "Earlier this month" : esc(monthName(cal.month))}</h2>${group(past)}` : "")
       || `<div class="empty">${SIEVE}<p class="title-md">Nothing in ${esc(monthName(cal.month))}</p>
-          <p class="muted">${isOwner() ? "When you apply, a company answers or you plan an interview, it shows up here on its day." : "Applications, answers and interviews show up here on their day."}</p></div>`;
+          <p class="muted">${isOwner() ? "Applications, answers and interviews show up on their day." : "Applications, answers and interviews show up on their day."}</p></div>`;
   }
 }
 
@@ -753,6 +788,7 @@ function openPlan(jobId = "") {
         closeSheet(); toast(`${f.kind.value} added for ${fmt(f.date.value)}`);
         if (state.cal) { state.cal.month = monthOf(f.date.value); state.cal.day = f.date.value; }
         loadJobs();
+        loadStatus().catch(() => {});  // the calendar has something in it now, so Jobs shows the way to it
         if (parseRoute().name === "calendar") renderCalendar();
       } catch (ex) { $("[data-error]", f).textContent = ex.message; }
     });
@@ -773,7 +809,7 @@ async function loadJobs() {
   }
 }
 
-async function loadStatus() { state.status = await api("/api/status"); paintFindCount(); }
+async function loadStatus() { state.status = await api("/api/status"); paintFindCount(); paintSideLinks(); }
 
 // Find: jobs Sift looked up for the titles and places you asked for. Open one to see what it is, then save or skip it.
 
@@ -933,7 +969,7 @@ function onFindSearch(e) {
   filterChanged(true).then(() => paintPanels());
 }
 
-function findFilterHtml(inSheet = false) {
+function findFilterHtml() {
   const x = findFilter(), all = state.finds.items;
   const chip = (k, v) => {
     const on = x[k].includes(v), n = all.filter(f => findMatch(f, x, k) && findPick(f, k, findAll(k) ? [...x[k].filter(o => o !== v), v] : [v])).length;
@@ -950,22 +986,27 @@ function findFilterHtml(inSheet = false) {
   for (const f of all) for (const s of [...f.have, ...f.need]) count[s] = (count[s] || 0) + 1;
   const skills = [...new Set([...x.skill, ...Object.keys(count).sort((a, b) => count[b] - count[a]).slice(0, 8)])];
   const unread = all.filter(f => !f.read).length;
-  return `<div class="ffilter-head"><h2 class="${inSheet ? "title-md" : "label"}">Filter</h2>${findActive() ? `<button class="btn btn-sm btn-quiet" type="button" data-f-clear>Clear</button>` : ""}</div>
-    ${slider("fit")}${slider("age")}${slider("pay")}${state.finds.items.some(f => f.distanceKm != null) ? slider("km") : ""}
-    ${FIND_GROUPS.map(([k, title, values]) => group(title, values, k)).join("")}
+  // Fit, age, distance, setup, kind and level are what a list is narrowed by nearly every time. The rest waits behind one line.
+  const byKey = Object.fromEntries(FIND_GROUPS.map(g => [g[0], g])), more = (x.pay ? 1 : 0) + ["hours", "skill", "out", "site"].reduce((n, k) => n + x[k].length, 0);
+  return `<div class="ffilter-head"><h2 class="title-md">Filter</h2>${findActive() ? `<button class="btn btn-sm btn-quiet" type="button" data-f-clear>Clear</button>` : ""}</div>
+    ${slider("fit")}${slider("age")}${state.finds.items.some(f => f.distanceKm != null) ? slider("km") : ""}
+    ${["setup", "type", "level"].map(k => group(byKey[k][1], byKey[k][2], k)).join("")}
+    <details class="fmore" ${more || store.get("find-more") ? "open" : ""}><summary>More filters${more ? `<span class="num">${more}</span>` : ""}</summary>
+    ${slider("pay")}${group(byKey.hours[1], byKey.hours[2], "hours")}
     ${skills.length ? group("Names the skill", skills, "skill") : ""}
     ${group("Leave out jobs that ask for", Object.keys(FIND_OUT), "out")}
     ${sites.length > 1 ? group("Site", sites, "site") : ""}
     ${state.finds.hidden?.length ? `<fieldset class="fgroup"><legend>Hidden companies</legend><div class="fchips">${state.finds.hidden.map(c =>
       `<button class="fchip" type="button" data-unhide="${esc(c)}" aria-label="Show ${esc(c)} again">${esc(c)}<span aria-hidden="true">×</span></button>`).join("")}</div></fieldset>` : ""}
+    </details>
     ${unread ? `<p class="small muted fnote">${plural(unread, "job")} not read yet: setup, hours and pay unknown. <button type="button" data-f-read>Read them</button></p>` : ""}
-    ${inSheet ? `<div class="row-actions" style="margin-top:18px"><button class="btn btn-primary" type="button" data-close data-f-show>Show ${plural(findShown().length, "job")}</button></div>` : ""}`;
+    <div class="row-actions" style="margin-top:18px"><button class="btn btn-primary" type="button" data-close data-f-show>Show ${plural(findShown().length, "job")}</button></div>`;
 }
 
 function paintPanels(focus = "") {
   $$("[data-ffilter]").forEach(p => {
     const had = p.contains(document.activeElement);
-    p.innerHTML = findFilterHtml(p.dataset.ffilter === "sheet");
+    p.innerHTML = findFilterHtml();
     if (had && focus) $(focus, p)?.focus();
   });
   paintFilterCount();
@@ -1013,10 +1054,11 @@ function onFilterSlide(e) {
   filterChanged();
   paintFilterCount();
 }
-const bindFilter = el => { el.addEventListener("click", onFilterClick); el.addEventListener("input", onFilterSlide); el.addEventListener("change", onFilterSlide); };
+const bindFilter = el => { el.addEventListener("click", onFilterClick); el.addEventListener("input", onFilterSlide); el.addEventListener("change", onFilterSlide);
+  el.addEventListener("toggle", e => { if (e.target.matches(".fmore")) store.set("find-more", e.target.open ? "1" : ""); }, true); };
 
 function openFilter() {
-  openSheet(`<div data-ffilter="sheet">${findFilterHtml(true)}</div>`, s => bindFilter($("[data-ffilter]", s)));
+  openSheet(`<div data-ffilter>${findFilterHtml()}</div>`, s => bindFilter($("[data-ffilter]", s)));
 }
 
 function paintFind() {
@@ -1024,30 +1066,27 @@ function paintFind() {
   const want = d.ready ? `${d.roles.join(", ")}${d.where.length ? ` in ${d.where.join(", ")}` : ""}` : "";
   frame("find", `
     <header class="screen-head"><h1 class="title-xl">Find</h1>
-      <p class="muted">${d.ready ? `${esc(want)}. <a class="link" href="#/settings/profile">Change</a>` : "Say which jobs you want, and Sift looks for them and tells you how each one fits."}</p></header>
-    ${d.ready ? `<div class="find-layout"><div class="find-main">
+      <p class="${d.ready ? "small muted" : "muted"}">${d.ready ? `${esc(want)} · <a class="link" href="#/settings/profile">Change</a>` : "Say which jobs you want, and Sift looks for them and tells you how each one fits."}</p></header>
+    ${d.ready ? `<div class="find-main">
         <div class="find-bar"><span class="small muted" id="find-note">${findNote()}</span>
           <span class="find-tools"><button class="btn btn-secondary btn-sm filter-open" type="button" data-filter-open>Filter<span class="num" ${findActive() ? "" : "hidden"}>${findActive()}</span></button>
-            <button class="btn btn-secondary btn-sm" type="button" data-search>Search again</button>
-            <a class="btn btn-secondary btn-sm" href="#/find/market">Market</a></span></div>
+            <button class="btn btn-secondary btn-sm" type="button" data-search>Search again</button></span></div>
         <form class="search find-q" role="search">${icon("search")}<input class="field" type="search" enterkeyhint="search" autocomplete="off"
           placeholder="remote python internship within 25 km" aria-label="Search the jobs Sift found"></form>
         <div class="fchips" id="find-chips">${findChips()}</div>
-        <div id="finds" class="list">${findList()}</div>${findSources()}</div>
-        <aside class="ffilter" data-ffilter="side" aria-label="Filter">${findFilterHtml()}</aside></div>`
+        <div id="finds" class="list">${findList()}</div>${findSources()}</div>`
     : `<a class="btn btn-primary" href="#/settings/profile">Say what you are looking for</a>`}`);
   $("[data-search]")?.addEventListener("click", searchFinds);
   $("#finds")?.addEventListener("click", onFindClick);
   $("#finds")?.addEventListener("click", onFilterClick);
   $("#find-chips")?.addEventListener("click", onFilterClick);
   $(".find-q")?.addEventListener("submit", onFindSearch);
-  if ($(".ffilter")) bindFilter($(".ffilter"));
   $("[data-filter-open]")?.addEventListener("click", openFilter);
 }
 
 const findNote = () => {
   const d = state.finds, n = d.items.length, shown = findShown().length;
-  return n ? `${shown < n ? `${shown} of ${plural(n, "job")}` : plural(n, "job")}, best fit first${d.at ? ` · searched ${ago(d.at)}` : ""}${d.gone ? ` · ${d.gone} taken down` : ""}` : d.at ? `Searched ${ago(d.at)}` : "";
+  return n ? `${shown < n ? `${shown} of ${plural(n, "job")}` : plural(n, "job")}${d.at ? ` · searched ${ago(d.at)}` : ""}` : d.at ? `Searched ${ago(d.at)}` : "";
 };
 // Where the last search looked: every site with how many jobs it gave, and the ones that did not answer.
 const findSources = () => {
@@ -1057,14 +1096,16 @@ const findSources = () => {
   const down = all.filter(([, s]) => !s.ok).map(([name]) => esc(name));
   return `<p class="find-sources small muted">Last search: ${gave || "no site answered"}.${down.length ? ` No answer from ${down.join(", ")}.` : ""}</p>`;
 };
-const isWeak = f => f.fit === "Stretch";
+const OLD_DAYS = 30;
+const isWeak = f => f.fit === "Stretch" || daysOld(f) > OLD_DAYS;  // not worth reading first: a weak fit, or posted over a month ago
+const worthReading = () => state.finds.items.filter(f => !isWeak(f)).length;
 const findList = () => {
   const items = findShown().sort((a, b) => (b.rank ?? -1) - (a.rank ?? -1));
   const fits = items.filter(f => !isWeak(f)), weak = items.filter(isWeak);
   if (!state.finds.items.length) return findEmpty();
   if (!items.length) return `<div class="empty">${SIEVE}<p class="muted">No job matches the filter.</p><button class="btn btn-secondary btn-sm" type="button" data-f-clear>Clear the filter</button></div>`;
   return `${fits.map(findRow).join("") || `<p class="muted" style="padding:18px 0">Nothing that fits well right now.</p>`}
-    ${weak.length ? `<details class="weaker" ${fits.length ? "" : "open"}><summary><span><b data-weak-n>${weak.length}</b> more that fit less</span>
+    ${weak.length ? `<details class="weaker" ${fits.length ? "" : "open"}><summary><span><b data-weak-n>${weak.length}</b> older or weaker</span>
         <button class="btn btn-sm btn-quiet" type="button" data-skip-weak>Skip all</button>${icon("chev")}</summary>${weak.map(findRow).join("")}</details>` : ""}`;
 };
 const findEmpty = () => `<div class="empty">${SIEVE}<p class="muted">${state.finds.at ? "Nothing new. You have seen everything that was found." : "Looking for jobs."}</p></div>`;
@@ -1073,12 +1114,12 @@ async function searchFinds() {
   const b = $("[data-search]"), note = $("#find-note");
   if (!b || b.disabled) return;
   b.disabled = true; b.classList.add("busy");
-  if (note) note.textContent = "Searching LinkedIn, jobs.lu, EURES and eleven more job sites for your job titles. This takes a minute or two.";
+  if (note) note.textContent = "Searching LinkedIn, jobs.lu, EURES and eleven more job sites for your job titles. This takes a few minutes.";
   setLive("Searching 14 sites");
   try {
     const d = await api("/api/finds/search", { method: "POST" }).finally(() => setLive());
     state.finds = d;
-    if (state.status) state.status.finds = { new: d.items.length, at: d.at };
+    if (state.status) state.status.finds = { new: worthReading(), at: d.at };
     paintFindCount();
     if (!onFind()) { if (d.added) toast(`${plural(d.added, "new job")} found`, { action: "Look", onAction: () => go("#/find") }); return; }
     paintFind();
@@ -1101,7 +1142,7 @@ async function readFind(id) {
   if (fresh.same) {
     // Its text is the text of a job that is here already under another name: one of the two is enough.
     state.finds.items = state.finds.items.filter(x => x.id !== id);
-    if (state.status?.finds) state.status.finds.new = state.finds.items.length;
+    if (state.status?.finds) state.status.finds.new = worthReading();
     paintFindCount();
     if (row && $('.find-head[aria-expanded="true"]', row)) toast(`The same job as ${fresh.same}. Shown once.`, { ms: 5000 });
     row?.remove();
@@ -1135,7 +1176,7 @@ async function onFindClick(e) {
   const id = row?.dataset.fid, f = state.finds.items.find(x => x.id === id), body = row && $(".find-body", row), head = row && $(".find-head", row);
   const drop = () => {
     state.finds.items = state.finds.items.filter(x => x.id !== id);
-    if (state.status?.finds) state.status.finds.new = state.finds.items.length;
+    if (state.status?.finds) state.status.finds.new = worthReading();
     paintFindCount();
     paintPanels();
     const weak = row.closest(".weaker");
@@ -1148,7 +1189,7 @@ async function onFindClick(e) {
     e.preventDefault();
     const gone = state.finds.items.filter(isWeak);
     state.finds.items = state.finds.items.filter(f => !isWeak(f));
-    if (state.status?.finds) state.status.finds.new = state.finds.items.length;
+    if (state.status?.finds) state.status.finds.new = worthReading();
     paintFindCount();
     $("#finds").innerHTML = findList();
     $("#find-note").textContent = findNote();
@@ -1157,7 +1198,7 @@ async function onFindClick(e) {
     toast(`Skipped ${plural(gone.length, "job")}.`, { action: "Undo", onAction: async () => {
       await send(true).catch(() => {});
       state.finds.items.push(...gone);
-      if (state.status?.finds) state.status.finds.new = state.finds.items.length;
+      if (state.status?.finds) state.status.finds.new = worthReading();
       paintFindCount();
       if (parseRoute().name === "find") paintFind();
     } });
@@ -1223,34 +1264,31 @@ function tasteHtml(t) {
     ${t.push.length ? `<li><span class="k">Puts you off</span><span class="v chips">${t.push.map(w => `<span class="tag maybe">${esc(w)}</span>`).join("")}</span></li>` : ""}</ul>`;
 }
 
-async function renderMarket() {
-  const head = `<header class="screen-head"><a class="back" href="#/find">${icon("back")}Find</a><h1 class="title-xl">Market</h1>`;
-  frame("market", `${head}</header>${'<div class="skeleton"></div>'.repeat(3)}`);
-  let m;
-  try { m = await api("/api/market"); } catch (ex) { toast(ex.message); return; }
-  const r = parseRoute();
-  if (r.name !== "find" || r.id !== "market") return;
-  if (!m.n) return frame("market", `${head}</header><div class="empty">${SIEVE}<p class="muted">Nothing read yet. Search on Find first.</p></div>`);
+const SITES_SHOWN = 6;
+function marketHtml(m) {
+  if (!m?.n) return `<p class="muted">Nothing read yet. Search on Find first.</p>`;
   const learn = m.learn[0], one = m.learn.find(s => s.only);
-  frame("market", `${head}<p class="muted">${plural(m.n, "posting")} read${m.folded ? `, ${plural(m.folded, "copy", "copies")} of the same job left out` : ""}.</p></header>
-    <section class="sec"><h2 class="label">Skills they ask for</h2>
+  const site = s => `<li><span class="kind-what"><b>${esc(s.name)}</b></span>
+        <span class="kind-n num">${s.fit} of ${s.n} fit${s.saved ? ` · ${s.saved} saved` : ""}</span></li>`;
+  return `<div class="bento">
+    <section class="sec b-4 b-tall"><h2 class="label">Skills they ask for</h2>
       <ul class="bars">${m.skills.map(s => barRow(s.name, s, m.n, m.hasCv && !s.have)).join("")}</ul>
       ${m.hasCv ? `<p class="small muted bars-key"><i></i>on your CV or GitHub<i class="open"></i>not yet</p>` : ""}
       ${learn ? `<p class="small">${esc(learn.name)} is the most asked skill you do not show: ${learn.n} of ${m.n} postings.${one ? ` ${one === learn ? "It" : esc(one.name)} is the only thing ${plural(one.only, "posting")} still ${one.only === 1 ? "misses" : "miss"}.` : ""}</p>` : ""}</section>
-    ${m.kinds.length ? `<section class="sec"><h2 class="label">Kinds of jobs</h2>
+    ${m.languages.length ? `<section class="sec b-2"><h2 class="label">Languages asked</h2><ul class="bars">${m.languages.map(l => barRow(l.name, l, m.n, !l.spoken)).join("")}</ul></section>` : ""}
+    <section class="sec b-2${m.languages.length ? "" : " b-tall"}"><h2 class="label">Experience asked</h2><ul class="bars">${m.years.map(y => barRow(y.label, y, m.n)).join("")}</ul></section>
+    ${m.kinds.length ? `<section class="sec b-3"><h2 class="label">Kinds of jobs</h2>
       <ul class="kinds">${m.kinds.map(k => `<li><span class="kind-what"><b>${k.skills.map(esc).join(" · ")}</b><span class="small muted">${k.titles.map(esc).join(", ")}</span></span>
         <span class="kind-n num">${plural(k.n, "job")}${k.score != null ? ` · fit ${k.score}` : ""}</span></li>`).join("")}</ul></section>` : ""}
-    <div class="market-two">
-      ${m.languages.length ? `<section class="sec"><h2 class="label">Languages asked</h2><ul class="bars">${m.languages.map(l => barRow(l.name, l, m.n, !l.spoken)).join("")}</ul></section>` : ""}
-      <section class="sec"><h2 class="label">Experience asked</h2><ul class="bars">${m.years.map(y => barRow(y.label, y, m.n)).join("")}</ul></section>
-    </div>
-    <section class="sec"><h2 class="label">Where the jobs that fit come from</h2>
-      <ul class="kinds">${m.sites.map(s => `<li><span class="kind-what"><b>${esc(s.name)}</b></span>
-        <span class="kind-n num">${s.fit} of ${s.n} fit${s.saved ? ` · ${s.saved} saved` : ""}</span></li>`).join("")}</ul></section>
-    ${m.answers.length ? `<section class="sec"><h2 class="label">Who answers you</h2>
+    <section class="sec ${m.kinds.length ? "b-3" : "b-6"}"><h2 class="label">Where the jobs that fit come from</h2>
+      <ul class="kinds">${m.sites.slice(0, SITES_SHOWN).map(site).join("")}</ul>
+      ${m.sites.length > SITES_SHOWN ? `<details class="weaker"><summary><span>${plural(m.sites.length - SITES_SHOWN, "more site")}</span>${icon("chev")}</summary>
+        <ul class="kinds">${m.sites.slice(SITES_SHOWN).map(site).join("")}</ul></details>` : ""}</section>
+    ${m.answers.length ? `<section class="sec b-3"><h2 class="label">Who answers you</h2>
       <ul class="kinds">${m.answers.map(a => `<li><span class="kind-what"><b>${esc(a.kind)}</b></span>
         <span class="kind-n num">${a.applied} applied · ${a.answered} answered · ${plural(a.interviews, "interview")} · ${a.no} no</span></li>`).join("")}</ul></section>` : ""}
-    <section class="sec"><h2 class="label">Your choices</h2>${tasteHtml(m.taste)}</section>`);
+    <section class="sec ${m.answers.length ? "b-3" : "b-6"}"><h2 class="label">Your choices</h2>${tasteHtml(m.taste)}</section>
+    </div>`;
 }
 
 // Adding a job: one box for a link, a list of links, or the job text
@@ -1353,7 +1391,7 @@ function renderJob() {
       ${fitsPanel(j)}
       <section class="panel travel" id="travel" hidden></section>
       ${owner ? "" : helperNotePanel(j)}
-      ${owner ? `<details class="fold" id="fold-mail" ${state.openMail || state.mails.some(m => !m.seen && m.jobId === j.id) ? "open" : ""} hidden><summary><span class="s-title">Mail</span><span class="s-note" data-note="mail"></span>${icon("chev")}</summary><div class="fold-body" id="mail"></div></details>` : ""}
+      ${seesMail() ? `<details class="fold" id="fold-mail" ${state.openMail || state.mails.some(m => !m.seen && m.jobId === j.id) ? "open" : ""} hidden><summary><span class="s-title">Mail</span><span class="s-note" data-note="mail"></span>${icon("chev")}</summary><div class="fold-body" id="mail"></div></details>` : ""}
       ${aboutFold(j)}
       ${owner ? `
         <details class="fold" id="fold-progress"><summary><span class="s-title">Progress</span><span class="s-note num" data-note="dates"></span>${icon("chev")}</summary>
@@ -1572,7 +1610,7 @@ function timelineBody(j) {
       <span class="when">${fmt(e.date)}</span>
       <p style="min-width:0"><span class="kind ${KIND_CLASS[e.kind] || ""}">${esc(e.kind)}</span>${e.text ? `<span class="muted"> · </span>${esc(e.text)}` : ""}</p>
       ${owner ? `<button class="icon-btn" type="button" data-del-event aria-label="Remove">${icon("trash")}</button>` : "<span></span>"}</li>`).join("")}</ol>`
-    : `<p class="small muted">${owner ? "Emails, calls, replies and interviews, with their date. Your mail adds them by itself once it is connected." : "Nothing yet."}</p>`;
+    : `<p class="small muted">${owner ? "Nothing yet. What your mail shows is added by itself." : "Nothing yet."}</p>`;
   return list;
 }
 
@@ -1600,7 +1638,7 @@ function refreshJobParts() {
     if (mf) mf.hidden = !j.mails?.length;
     const mn = $('[data-note="mail"]'), unread = (j.mails || []).filter(m => !m.seen).length;
     if (mn) mn.innerHTML = j.mails ? (unread ? `<span class="signal top">${plural(unread, "new mail", "new mails")}</span>` : j.mails.length ? plural(j.mails.length, "mail") : "None yet") : "";
-    if (unread && $("#fold-mail")?.open) markSeen(j);
+    if (unread && isOwner() && $("#fold-mail")?.open) markSeen(j);
   }
   const tn = $('[data-note="timeline"]');
   if (tn) tn.textContent = j.events ? (j.events.length ? plural(j.events.length, "entry", "entries") : "") : "";
@@ -1884,7 +1922,7 @@ async function renderYou(open = "", reload = true) {
 // Profile: everything about you, one part per screenful: an overview with what to do next, then CV, skills, GitHub,
 // LinkedIn and letters. Scrolling settles on a part, and the rail on the right says where you are and where you can go.
 
-const ME_PARTS = { cv: "CV", skills: "Skills", github: "GitHub", linkedin: "LinkedIn", letters: "Letters" };
+const ME_PARTS = { cv: "CV", skills: "Skills", market: "Market", github: "GitHub", linkedin: "LinkedIn", letters: "Letters" };
 
 function skillNote(r, p) {
   const n = r.repos.length;
@@ -1917,9 +1955,9 @@ async function renderMe(fresh = null) {
   const head = (text, more = "") => `<header class="screen-head"><div class="head-row"><h1 class="title-xl">Profile</h1><a class="btn btn-sm btn-quiet" href="#/settings">${icon("gear")}Settings</a></div>${text ? `<p class="muted">${text}</p>` : ""}${more}</header>`;
   const first = state.screen !== "me" && !reduced(), wasMe = state.screen === "me";
   if (state.screen !== "me") frame("me", `${head("")}${'<div class="skeleton" style="height:58px;margin-top:6px"></div>'.repeat(6)}`);
-  let p = fresh, letters = [];
+  let p = fresh, letters = [], market = null;
   try {
-    [p, letters] = await Promise.all([p || api("/api/portfolio"), api("/api/letters"), loadStatus()]);
+    [p, letters, market] = await Promise.all([p || api("/api/portfolio"), api("/api/letters"), api("/api/market").catch(() => null), loadStatus()]);
     // GitHub is read again by itself when what the app knows is more than a day old.
     if (!fresh && p.github.user && Date.now() - new Date(p.github.at) > 864e5) p = await api("/api/portfolio/refresh", { method: "POST" }).catch(() => p);
   } catch (ex) { toast(ex.message); return; }
@@ -1977,6 +2015,7 @@ async function renderMe(fresh = null) {
   const parts = {
     cv: [st.cv ? (st.review ? `${st.review.score} / 100` : esc(st.cv.filename)) : "Not uploaded", cvBody(st)],
     skills: [p.skills.length ? `${mine.length} shown${gaps.length ? ` · ${gaps.length} missing` : ""}` : "None yet", skills],
+    market: [market?.n ? `${plural(market.n, "posting")} read` : "Nothing read yet", marketHtml(market)],
     github: [p.github.user ? `${plural(repos.length, "project")} · ${complete} complete` : "Not added", github],
     linkedin: [lr ? `${lr.done} of ${lr.total} fine` : "Not added", linkedin],
     letters: [letters.length ? plural(letters.length, "letter") : "None yet", letterList],
@@ -1988,9 +2027,9 @@ async function renderMe(fresh = null) {
   frame("me", `<section class="me-sec me-top" id="me-top" data-part="top">${head(p.hasCv || repos.length
       ? `${plural(mine.length, "skill")} shown${p.fields.length ? `, strongest in ${esc(p.fields.map(lower).join(", ").replace(/, ([^,]*)$/, " and $1"))}` : ""}.${gaps.length ? ` ${gaps.length} asked for and missing.` : ""}`
       : `Start with your CV.`,
-      `<div class="row-actions pf-again"><button class="btn btn-secondary" type="button" data-portfolio-refresh>Check everything again</button>
+      `<div class="row-actions pf-again"><button class="btn btn-secondary btn-sm" type="button" data-portfolio-refresh>Check everything again</button>
         <span class="small muted">${p.github.at ? `GitHub read ${fmt(p.github.at)}` : "GitHub not added"}${p.linkedin.at ? ` · LinkedIn from ${fmt(p.linkedin.at)}` : ""}</span></div>`)}
-      <section class="next" aria-labelledby="next-h"><h2 class="label" id="next-h">Do next</h2>
+      <section class="next" aria-labelledby="next-h"><h2 class="label" id="next-h">${steps.length ? `${plural(steps.length, "thing")} to do next` : "Do next"}</h2>
         ${steps.length ? `<ul class="next-list ${first ? "stagger" : ""}">${steps.map((s, n) => `<li style="--i:${n}"><button type="button" data-me-jump="${s.part}">
             <span class="nx"><b>${esc(s.title)}</b><span class="small clamp2">${esc(s.text)}</span></span><span class="nx-part">${ME_PARTS[s.part]}</span></button></li>`).join("")}</ul>`
           : `<p class="muted">Nothing. Your CV, GitHub and LinkedIn pass every check.</p>`}
@@ -2104,11 +2143,12 @@ const localOnly = () => !state.status?.publicUrl && /^(localhost|127\.|192\.168\
 
 function familyBody(people) {
   const others = people.filter(p => p.id !== state.user.id);
-  return `<p class="small muted" style="margin-bottom:12px">They can send you jobs and see how well they fit. Nothing else.</p>
+  return `<p class="small muted" style="margin-bottom:12px">They see your jobs and can send you some. Your mails only if you switch that on.</p>
     ${localOnly() ? `<p class="callout small" style="margin-bottom:12px">Sift runs only on this computer for now, so their link works only here. Put it online first (see the README).</p>` : ""}
     ${others.length ? `<ul class="stack" style="margin-bottom:14px">${others.map(p => `<li class="setting-row" data-uid="${p.id}">
       <span><b>${esc(p.name)}</b><span class="tiny muted" style="display:block">${p.lastSeen ? `Last here ${fmt(p.lastSeen)}` : "Not joined yet"}</span></span>
-      <span style="display:flex;gap:4px"><button class="btn btn-sm btn-secondary" type="button" data-relink>New link</button>
+      <span style="display:flex;gap:4px;align-items:center"><label class="check"><input type="checkbox" data-sees-mail ${p.seesMail ? "checked" : ""}><span>Reads mails</span></label>
+      <button class="btn btn-sm btn-secondary" type="button" data-relink>New link</button>
       <button class="icon-btn" type="button" data-remove-person aria-label="Remove ${esc(p.name)}">${icon("trash")}</button></span></li>`).join("")}</ul>` : ""}
     <form class="form" id="invite-form">
       <label class="field-label">Invite someone<input class="field" name="name" placeholder="Their name, for example Mama" required></label>
@@ -2233,6 +2273,12 @@ function bindYou() {
       try { const u = await api("/api/me", { method: "PUT", json: data }); state.user = { ...state.user, ...u }; f.password.value = ""; toast("Saved"); }
       catch (ex) { toast(ex.message); }
     }
+  }, on);
+  root.addEventListener("change", async e => {
+    const box = e.target.closest("[data-sees-mail]"), li = box?.closest("[data-uid]");
+    if (!box) return;
+    try { await api(`/api/people/${li.dataset.uid}/mail`, { method: "POST", json: { allow: box.checked } }); toast(`${$("b", li).textContent} ${box.checked ? "can now read your mails" : "no longer sees your mails"}`); }
+    catch (ex) { box.checked = !box.checked; toast(ex.message); }
   }, on);
   root.addEventListener("click", async e => {
     const b = e.target.closest("button");
