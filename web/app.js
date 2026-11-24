@@ -14,6 +14,7 @@ const store = { get: k => { try { return localStorage.getItem(k); } catch { retu
 
 const ICONS = {
   find: '<circle cx="12" cy="12" r="8"/><path d="m15.2 8.8-1.8 4.6-4.6 1.8 1.8-4.6z"/>',
+  map: '<path d="M12 21s-6.5-5.6-6.5-10.5a6.5 6.5 0 0 1 13 0C18.5 15.4 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.3"/>',
   home: '<path d="M4 11.5 12 5l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5h-5v5H5a1 1 0 0 1-1-1z"/>',
   car: '<path d="M5 16.5v-3.2l1.6-4.6A1.5 1.5 0 0 1 8 7.7h8a1.5 1.5 0 0 1 1.4 1l1.6 4.6v3.2M4.5 13.3h15M5 16.5h14v1.8h-2.6v-1.8M5 16.5v1.8h2.6v-1.8"/>',
   bike: '<circle cx="6.5" cy="16" r="3.5"/><circle cx="17.5" cy="16" r="3.5"/><path d="M6.5 16 10 9h5l2.5 7M10 9 9 6.5H7M12.5 16 15 9"/>',
@@ -76,6 +77,7 @@ function toast(msg, { action, onAction, ms = 3200 } = {}) {
 
 const sheet = $("#sheet");
 function openSheet(html, onOpen) {
+  sheet.classList.remove("wide");
   sheet.innerHTML = `<div class="sheet-grip" aria-hidden="true"></div><div class="sheet-body">${html}</div>`;
   if (!sheet.open) sheet.showModal();
   onOpen?.(sheet);
@@ -161,7 +163,7 @@ async function route() {
   if (r.name === "add") { history.replaceState(null, "", "#/"); renderJobs(); return openAdd(); }
   // Documents and Portfolio were two screens once; old links land on the one they became.
   if (r.name === "docs" || r.name === "portfolio") { history.replaceState(null, "", r.name === "docs" ? "#/me/cv" : "#/me"); return route(); }
-  if (r.name === "find" && r.id === "market") { history.replaceState(null, "", "#/me/market"); return route(); }  // Market moved into Profile
+  if (r.name === "find" && r.id === "market") { history.replaceState(null, "", "#/me/market"); return route(); }  // Market is a part of Profile
   closeSheet();
   setDirection(r);
   if (r.name === "job" && r.sub === "letter" && isOwner()) return renderLetter(r.id);
@@ -816,7 +818,7 @@ async function loadStatus() { state.status = await api("/api/status"); paintFind
 const onFind = () => { const r = parseRoute(); return r.name === "find" && !r.id; };
 async function renderFind() {
   if (state.screen !== "find") frame("find", `<header class="screen-head"><h1 class="title-xl">Find</h1></header>${'<div class="skeleton"></div>'.repeat(4)}`);
-  try { state.finds = await api("/api/finds"); await matchWords(); } catch (ex) { toast(ex.message); return; }
+  try { state.finds = await api("/api/finds"); state.findSpots = null; await matchWords(); } catch (ex) { toast(ex.message); return; }
   if (!onFind()) return;
   paintFind();
   const stale = !state.finds.at || Date.now() - new Date(state.finds.at) > 12 * 3600e3;
@@ -1069,12 +1071,15 @@ function paintFind() {
       <p class="${d.ready ? "small muted" : "muted"}">${d.ready ? `${esc(want)} · <a class="link" href="#/settings/profile">Change</a>` : "Say which jobs you want, and Sift looks for them and tells you how each one fits."}</p></header>
     ${d.ready ? `<div class="find-main">
         <div class="find-bar"><span class="small muted" id="find-note">${findNote()}</span>
-          <span class="find-tools"><button class="btn btn-secondary btn-sm filter-open" type="button" data-filter-open>Filter<span class="num" ${findActive() ? "" : "hidden"}>${findActive()}</span></button>
+          <span class="find-tools"><button class="btn btn-secondary btn-sm" type="button" data-find-view>${icon(findOnMap() ? "jobs" : "map")}${findOnMap() ? "List" : "Map"}</button>
+            <button class="btn btn-secondary btn-sm filter-open" type="button" data-filter-open>Filter<span class="num" ${findActive() ? "" : "hidden"}>${findActive()}</span></button>
             <button class="btn btn-secondary btn-sm" type="button" data-search>Search again</button></span></div>
         <form class="search find-q" role="search">${icon("search")}<input class="field" type="search" enterkeyhint="search" autocomplete="off"
           placeholder="remote python internship within 25 km" aria-label="Search the jobs Sift found"></form>
         <div class="fchips" id="find-chips">${findChips()}</div>
-        <div id="finds" class="list">${findList()}</div>${findSources()}</div>`
+        <div class="home ${findOnMap() ? "has-map" : ""}"><div class="map home-map" id="find-map" ${findOnMap() ? "" : "hidden"}><div class="canvas"></div></div><div>
+        <div id="finds" class="list">${findList()}</div>${findSources()}
+        <details class="weaker" id="find-about"><summary><span>About these jobs</span>${icon("chev")}</summary><div data-about><div class="skeleton"></div></div></details></div></div></div>`
     : `<a class="btn btn-primary" href="#/settings/profile">Say what you are looking for</a>`}`);
   $("[data-search]")?.addEventListener("click", searchFinds);
   $("#finds")?.addEventListener("click", onFindClick);
@@ -1082,6 +1087,16 @@ function paintFind() {
   $("#find-chips")?.addEventListener("click", onFilterClick);
   $(".find-q")?.addEventListener("submit", onFindSearch);
   $("[data-filter-open]")?.addEventListener("click", openFilter);
+  $("[data-find-view]")?.addEventListener("click", () => { store.set("find-view", findOnMap() ? "" : "map"); state.findPlace = null; paintFind(); });
+  $("#finds")?.addEventListener("click", e => { if (e.target.closest("[data-all-places]")) { state.findPlace = null; $("#finds").innerHTML = findList(); } });
+  // The marks follow the list: whenever its rows change (a filter, a save, a skip), the map is drawn again.
+  if ($("#finds") && findOnMap()) { new MutationObserver(drawFindMap).observe($("#finds"), { childList: true }); drawFindMap(); }
+  $("#find-about")?.addEventListener("toggle", async e => {
+    const box = $("[data-about]", e.target);
+    if (!e.target.open || box.dataset.done) return;
+    box.dataset.done = "1";
+    try { box.innerHTML = aboutJobsHtml(await api("/api/market")); } catch (ex) { box.dataset.done = ""; toast(ex.message); }
+  });
 }
 
 const findNote = () => {
@@ -1099,12 +1114,47 @@ const findSources = () => {
 const OLD_DAYS = 30;
 const isWeak = f => f.fit === "Stretch" || daysOld(f) > OLD_DAYS;  // not worth reading first: a weak fit, or posted over a month ago
 const worthReading = () => state.finds.items.filter(f => !isWeak(f)).length;
+// Find on a map: one mark per place with the number of jobs there. A tap on a place shows its jobs in the list.
+const findOnMap = () => store.get("find-view") === "map";
+const spotKey = f => (state.findSpots?.[f.id] || []).join(",");
+async function drawFindMap() {
+  const box = $("#find-map");
+  if (!box || !findOnMap()) return;
+  if (!state.findSpots) {
+    try { const d = await api("/api/finds/map"); state.findSpots = d.spots; state.findHome = d.home; } catch (ex) { return toast(ex.message); }
+  }
+  const L = await loadLeaflet();
+  if (!box.isConnected) return;
+  if (!box._map) { box._map = makeMap(L, $(".canvas", box), { wheel: innerWidth >= 980 }); box._pins = L.layerGroup().addTo(box._map); }
+  box._pins.clearLayers();
+  const places = {}, home = state.findHome, near = [];
+  for (const f of findShown()) { const k = spotKey(f); if (k) (places[k] ||= []).push(f); }
+  if (home) { L.marker([home.lat, home.lon], { icon: homeIcon(L), interactive: false, keyboard: false }).addTo(box._pins); near.push([home.lat, home.lon]); }
+  for (const [k, list] of Object.entries(places)) {
+    const at = k.split(",").map(Number), size = 26 + Math.min(20, Math.round(Math.sqrt(list.length) * 4));
+    const name = place(list[0]).split(",")[0] || "This place", best = Math.max(...list.map(f => f.score ?? 0));
+    L.marker(at, { icon: L.divIcon({ className: "", iconSize: [size, size], iconAnchor: [size / 2, size / 2],
+        html: `<span class="pin place ${k === state.findPlace ? "on" : ""}" style="--s:${size}px"><b>${list.length}</b></span>` }),
+      alt: `${name}, ${plural(list.length, "job")}`, zIndexOffset: list.length })
+      .addTo(box._pins)
+      .bindTooltip(`${esc(name)}<small>${plural(list.length, "job")} · best fit ${best}</small>`, { className: "tip", direction: "top", offset: [0, -size / 2] })
+      .on("click", () => { state.findPlace = state.findPlace === k ? null : k; $("#finds").innerHTML = findList(); });
+    // The first look is at the places around home; a job found for a town far away does not shrink everything else to a dot.
+    if (!home || (Math.abs(at[0] - home.lat) < 0.9 && Math.abs(at[1] - home.lon) < 1.4)) near.push(at);
+  }
+  box._map.invalidateSize();
+  if (!box._fit && near.length) { box._map.fitBounds(near, { padding: [44, 44], maxZoom: 12, animate: false }); box._fit = true; }
+}
+
 const findList = () => {
-  const items = findShown().sort((a, b) => (b.rank ?? -1) - (a.rank ?? -1));
+  const there = findOnMap() && state.findPlace ? findShown().filter(f => spotKey(f) === state.findPlace) : null;
+  if (there && !there.length) state.findPlace = null;  // its last job was saved or skipped
+  const items = (there?.length ? there : findShown()).sort((a, b) => (b.rank ?? -1) - (a.rank ?? -1));
   const fits = items.filter(f => !isWeak(f)), weak = items.filter(isWeak);
   if (!state.finds.items.length) return findEmpty();
   if (!items.length) return `<div class="empty">${SIEVE}<p class="muted">No job matches the filter.</p><button class="btn btn-secondary btn-sm" type="button" data-f-clear>Clear the filter</button></div>`;
-  return `${fits.map(findRow).join("") || `<p class="muted" style="padding:18px 0">Nothing that fits well right now.</p>`}
+  return `${there?.length ? `<p class="small place-on">${plural(there.length, "job")} in <b>${esc(place(there[0]).split(",")[0])}</b><button class="btn btn-sm btn-quiet" type="button" data-all-places>All places</button></p>` : ""}
+    ${fits.map(findRow).join("") || `<p class="muted" style="padding:18px 0">Nothing that fits well right now.</p>`}
     ${weak.length ? `<details class="weaker" ${fits.length ? "" : "open"}><summary><span><b data-weak-n>${weak.length}</b> older or weaker</span>
         <button class="btn btn-sm btn-quiet" type="button" data-skip-weak>Skip all</button>${icon("chev")}</summary>${weak.map(findRow).join("")}</details>` : ""}`;
 };
@@ -1118,7 +1168,7 @@ async function searchFinds() {
   setLive("Searching 14 sites");
   try {
     const d = await api("/api/finds/search", { method: "POST" }).finally(() => setLive());
-    state.finds = d;
+    state.finds = d; state.findSpots = null;
     if (state.status) state.status.finds = { new: worthReading(), at: d.at };
     paintFindCount();
     if (!onFind()) { if (d.added) toast(`${plural(d.added, "new job")} found`, { action: "Look", onAction: () => go("#/find") }); return; }
@@ -1265,18 +1315,17 @@ function tasteHtml(t) {
 }
 
 const SITES_SHOWN = 6;
-function marketHtml(m) {
-  if (!m?.n) return `<p class="muted">Nothing read yet. Search on Find first.</p>`;
-  const learn = m.learn[0], one = m.learn.find(s => s.only);
+// What the postings ask besides skills, shown under the skills list on Profile.
+const askedHtml = m => !m?.n ? "" : `<div class="bento asked">
+    ${m.languages.length ? `<section class="sec b-3"><h3 class="label">Languages asked</h3><ul class="bars">${m.languages.map(l => barRow(l.name, l, m.n, !l.spoken)).join("")}</ul></section>` : ""}
+    <section class="sec ${m.languages.length ? "b-3" : "b-6"}"><h3 class="label">Experience asked</h3><ul class="bars">${m.years.map(y => barRow(y.label, y, m.n)).join("")}</ul></section></div>`;
+
+// About the jobs Sift found: the kinds there are, which site brings the ones that fit, who answers, what your choices say.
+function aboutJobsHtml(m) {
+  if (!m?.n) return `<p class="muted" style="padding:14px 0">Nothing read yet.</p>`;
   const site = s => `<li><span class="kind-what"><b>${esc(s.name)}</b></span>
         <span class="kind-n num">${s.fit} of ${s.n} fit${s.saved ? ` · ${s.saved} saved` : ""}</span></li>`;
   return `<div class="bento">
-    <section class="sec b-4 b-tall"><h2 class="label">Skills they ask for</h2>
-      <ul class="bars">${m.skills.map(s => barRow(s.name, s, m.n, m.hasCv && !s.have)).join("")}</ul>
-      ${m.hasCv ? `<p class="small muted bars-key"><i></i>on your CV or GitHub<i class="open"></i>not yet</p>` : ""}
-      ${learn ? `<p class="small">${esc(learn.name)} is the most asked skill you do not show: ${learn.n} of ${m.n} postings.${one ? ` ${one === learn ? "It" : esc(one.name)} is the only thing ${plural(one.only, "posting")} still ${one.only === 1 ? "misses" : "miss"}.` : ""}</p>` : ""}</section>
-    ${m.languages.length ? `<section class="sec b-2"><h2 class="label">Languages asked</h2><ul class="bars">${m.languages.map(l => barRow(l.name, l, m.n, !l.spoken)).join("")}</ul></section>` : ""}
-    <section class="sec b-2${m.languages.length ? "" : " b-tall"}"><h2 class="label">Experience asked</h2><ul class="bars">${m.years.map(y => barRow(y.label, y, m.n)).join("")}</ul></section>
     ${m.kinds.length ? `<section class="sec b-3"><h2 class="label">Kinds of jobs</h2>
       <ul class="kinds">${m.kinds.map(k => `<li><span class="kind-what"><b>${k.skills.map(esc).join(" · ")}</b><span class="small muted">${k.titles.map(esc).join(", ")}</span></span>
         <span class="kind-n num">${plural(k.n, "job")}${k.score != null ? ` · fit ${k.score}` : ""}</span></li>`).join("")}</ul></section>` : ""}
@@ -1289,6 +1338,70 @@ function marketHtml(m) {
         <span class="kind-n num">${a.applied} applied · ${a.answered} answered · ${plural(a.interviews, "interview")} · ${a.no} no</span></li>`).join("")}</ul></section>` : ""}
     <section class="sec ${m.answers.length ? "b-3" : "b-6"}"><h2 class="label">Your choices</h2>${tasteHtml(m.taste)}</section>
     </div>`;
+}
+
+// Market over time: how the postings change from week to week, set against what you show. Every chart is drawn in ink:
+// solid is what fits you or what you show, hatched is what you do not show yet or a week Sift did not watch.
+const HATCH = `<pattern id="hatch" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="1.2" height="4" style="fill:var(--ink-2)"/></pattern>`;
+// A line of one number per week, in a strip. Weeks with too few postings are left out and the line runs past them.
+function spark(values, label = "") {
+  const w = 120, h = 28, pts = values.map((v, i) => [i, v]).filter(p => p[1] != null), top = Math.max(1, ...pts.map(p => p[1]));
+  if (pts.length < 2) return `<svg class="spark" viewBox="0 0 ${w} ${h}" aria-hidden="true"></svg>`;
+  const at = ([i, v]) => [3 + i * (w - 6) / (values.length - 1), h - 3 - v * (h - 6) / top], last = at(pts.at(-1));
+  return `<svg class="spark" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(label)}"><title>${esc(label)}</title>
+    <polyline points="${pts.map(p => at(p).map(n => n.toFixed(1)).join(",")).join(" ")}"/><circle cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="2.6"/></svg>`;
+}
+// Postings per week as bars: the part that fits you at the bottom in ink, the rest above it in grey.
+function weekBars(weeks) {
+  const w = 600, h = 190, left = 30, base = h - 24, top = Math.max(4, ...weeks.map(x => x.n)), step = (w - left) / weeks.length, bar = Math.min(34, step - 8);
+  const y = n => base - n * (base - 14) / top;
+  const bars = weeks.map((x, i) => {
+    const cx = left + i * step + (step - bar) / 2, yf = y(x.fit), yn = y(x.n), day = fmt(x.week);
+    const say = `Week of ${day}: ${plural(x.n, "posting")}, ${x.fit} that fit you${x.early ? " (before Sift was watching)" : x.open ? " (so far)" : ""}`;
+    return `<g><title>${say}</title><rect class="hit" x="${left + i * step}" y="0" width="${step}" height="${h}"/>
+      ${x.n > x.fit ? `<rect class="rest" x="${cx}" y="${yn}" width="${bar}" height="${Math.max(0, yf - yn - (x.fit ? 2 : 0))}" rx="2"/>` : ""}
+      ${x.fit ? `<rect class="fit" x="${cx}" y="${yf}" width="${bar}" height="${base - yf}" rx="2" ${x.early ? 'style="fill:url(#hatch)"' : ""}/>` : ""}
+      ${x.open ? `<rect class="open" x="${cx - 3}" y="${Math.min(yn, base - 8) - 3}" width="${bar + 6}" height="${base - Math.min(yn, base - 8) + 3}" rx="3"/>` : ""}
+      ${i % 2 === weeks.length % 2 || x.open ? "" : `<text x="${cx + bar / 2}" y="${h - 6}" text-anchor="middle">${day}</text>`}
+      ${x.open ? `<text x="${cx + bar / 2}" y="${h - 6}" text-anchor="middle">now</text>` : ""}</g>`;
+  }).join("");
+  return `<svg class="weekbars" viewBox="0 0 ${w} ${h}" role="img" aria-label="Postings per week, and how many of them fit you"><defs>${HATCH}</defs>
+    <line x1="${left}" x2="${w}" y1="${y(top)}" y2="${y(top)}"/><text x="${left - 6}" y="${y(top) + 4}" text-anchor="end">${top}</text>
+    <line class="base" x1="${left}" x2="${w}" y1="${base}" y2="${base}"/><text x="${left - 6}" y="${base + 4}" text-anchor="end">0</text>${bars}</svg>`;
+}
+const moved = c => c == null ? `<span class="tr-move none">–</span>` : Math.abs(c) < 5 ? `<span class="tr-move none">steady</span>`
+  : `<span class="tr-move">${c > 0 ? "▲" : "▼"} ${Math.abs(c)}</span>`;
+const list = names => names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] || "";
+
+function trendHtml(t) {
+  if (!t?.n) return `<p class="muted">Nothing to show yet. Sift searches by itself twice a day while it runs, and this fills up.</p>`;
+  const rough = t.weeks.slice(0, -4).some(w => w.early), by = k => (a, b) => (b[k] ?? -1) - (a[k] ?? -1);
+  const up = t.skills.filter(s => s.change >= 8).sort(by("change")), down = t.skills.filter(s => s.change <= -8).sort((a, b) => a.change - b.change);
+  const lack = up.filter(s => !s.have), field = [...t.fields].sort(by("now"))[0];
+  const says = [
+    up.length || down.length ? `${up.length ? `Asked for more than two months ago: ${esc(list(up.map(s => s.name)))}.` : ""} ${down.length ? `Asked for less: ${esc(list(down.map(s => s.name)))}.` : ""}` : "",
+    lack.length ? `Of the rising ones you do not show ${esc(list(lack.map(s => s.name)))} yet.` : up.length ? "You show every skill that is rising." : "",
+    field?.now != null ? `${esc(field.name)} is the largest field, ${field.now}% of postings${field.change >= 5 ? `, up ${field.change} points` : field.change <= -5 ? `, down ${-field.change} points` : ""}.` : "",
+  ].filter(s => s.trim());
+  const row = (s, hatch) => `<li><span class="tr-name">${hatch ? `<i class="tr-open" title="You do not show it yet"></i>` : ""}${esc(s.name)}</span>
+      ${spark(s.weeks, `${s.name}: share of postings per week`)}<b class="num">${s.now ?? "–"}${s.now == null ? "" : "%"}</b>${moved(s.change)}</li>`;
+  const tile = (n, label, s, name, size) => `<section class="sec stat ${size}"><b class="num">${n ?? "–"}${n == null ? "" : `<small>%</small>`}</b><span>${label}</span>${spark(s.weeks, name)}</section>`;
+  return `${says.length ? `<p class="tr-says">${says.join(" ")}</p>` : ""}
+    <div class="bento">
+      <section class="sec b-6"><h3 class="label">Jobs posted per week</h3>${weekBars(t.weeks)}
+        <p class="small muted bars-key"><i></i>fit you<i class="rest"></i>other${rough ? `<i class="open"></i>before Sift was watching` : ""}</p></section>
+      <section class="sec stat b-2"><b class="num">${t.fit.now}</b><span>jobs that fit you, posted in the last four weeks${rough ? "" : ` (${t.fit.before} in the eight weeks before)`}</span></section>
+      ${tile(t.cover.now, "of the skills a posting names, you show", t.cover, "Share of a posting's skills you show, per week", "b-2")}
+      ${tile(t.starters.now, "ask for one year of experience at most, or none", t.starters, "Share of postings open to starters, per week", "b-2")}
+      <section class="sec b-6"><h3 class="label">Skills, last four weeks against the eight before</h3>
+        <ul class="tr-rows">${[...t.skills].sort(by("now")).map(s => row(s, !s.have)).join("")}</ul>
+        <p class="small muted bars-key"><i class="open"></i>you do not show it yet · ▲▼ points up or down</p></section>
+      <section class="sec b-3"><h3 class="label">Kinds of work</h3><ul class="tr-rows">${[...t.fields].sort(by("now")).map(s => row(s, false)).join("")}</ul></section>
+      <section class="sec b-3"><h3 class="label">Who posts most</h3>
+        ${t.employers.length ? `<ul class="kinds">${t.employers.map(e => `<li><span class="kind-what"><b>${esc(e.name)}</b></span><span class="kind-n num">${plural(e.n, "job")} · best fit ${e.best}</span></li>`).join("")}</ul>`
+          : `<p class="muted">No employer with two postings yet.</p>`}</section>
+    </div>
+    <p class="small muted tr-note">Shares are of the ${t.read} postings Sift has read. ${t.since ? `It has watched since ${fmt(t.since)}${rough ? ": weeks before that only hold the jobs still open then, so the comparison is rough for now" : ""}.` : ""} It searches by itself twice a day while it runs.</p>`;
 }
 
 // Adding a job: one box for a link, a list of links, or the job text
@@ -1922,42 +2035,25 @@ async function renderYou(open = "", reload = true) {
 // Profile: everything about you, one part per screenful: an overview with what to do next, then CV, skills, GitHub,
 // LinkedIn and letters. Scrolling settles on a part, and the rail on the right says where you are and where you can go.
 
-const ME_PARTS = { cv: "CV", skills: "Skills", market: "Market", github: "GitHub", linkedin: "LinkedIn", letters: "Letters" };
+const ME_PARTS = { cv: "CV", skills: "Skills", market: "Market", proof: "Proof" };
+const ME_BLOCKS = { ...ME_PARTS, github: "GitHub", linkedin: "LinkedIn", letters: "Letters" };  // the last three are blocks inside Proof
 
 function skillNote(r, p) {
   const n = r.repos.length;
   return [r.cv ? "On your CV." : "Not on your CV.",
     n ? `In ${plural(n, "project")} on GitHub: ${r.repos.slice(0, 6).map(esc).join(", ")}${n > 6 ? " and more" : ""}.` : "In no project on GitHub.",
     r.linkedin === null ? "" : r.linkedin ? "On LinkedIn." : "Not on LinkedIn.",
-    r.asked ? `Asked for in ${r.asked} of ${plural(p.postings, "job")} you saved or found.` : ""].filter(Boolean).join(" ");
-}
-
-// The few things worth doing first, one from each part in turn, so no part crowds out the others.
-function nextSteps(st, p, gaps, limit = 4) {
-  const lr = p.linkedin.review;
-  const from = {
-    cv: !st.cv ? [["Upload your CV", "Jobs are scored and letters written from it."]]
-      : (st.review?.fixes || []).map(f => [f.issue, f.fix]),
-    skills: gaps.slice(0, 3).map(r => [`Show ${r.name}`,
-      `Asked by ${plural(r.asked, "job")}, on neither your CV nor GitHub.`]),
-    github: !p.github.user ? [["Add your GitHub", "Your projects count as proof of skills."]]
-      : p.github.repos.filter(r => r.checked && r.missing.length).sort((a, b) => a.done - b.done).map(r => [r.name, `Add ${r.missing.join(", ")}.`]),
-    linkedin: !lr ? [["Add your LinkedIn profile", "It is compared with your CV and GitHub."]]
-      : lr.checks.filter(c => !c.ok).map(c => [`LinkedIn: ${c.label.toLowerCase()}`, c.tip]),
-  };
-  const out = [];
-  for (let i = 0; out.length < limit && Object.values(from).some(list => list[i]); i++)
-    for (const [part, list] of Object.entries(from)) if (list[i] && out.length < limit) out.push({ part, title: list[i][0], text: list[i][1] });
-  return out;
+    r.asked ? `Asked for in ${r.asked} of ${plural(p.postings, "job")} you saved or found.` : "No job you saved or found asks for it."].filter(Boolean).join(" ");
 }
 
 async function renderMe(fresh = null) {
   const head = (text, more = "") => `<header class="screen-head"><div class="head-row"><h1 class="title-xl">Profile</h1><a class="btn btn-sm btn-quiet" href="#/settings">${icon("gear")}Settings</a></div>${text ? `<p class="muted">${text}</p>` : ""}${more}</header>`;
   const first = state.screen !== "me" && !reduced(), wasMe = state.screen === "me";
   if (state.screen !== "me") frame("me", `${head("")}${'<div class="skeleton" style="height:58px;margin-top:6px"></div>'.repeat(6)}`);
-  let p = fresh, letters = [], market = null;
+  let p = fresh, letters = [], market = null, trend = null;
   try {
-    [p, letters, market] = await Promise.all([p || api("/api/portfolio"), api("/api/letters"), api("/api/market").catch(() => null), loadStatus()]);
+    [p, letters, market, trend] = await Promise.all([p || api("/api/portfolio"), api("/api/letters"), api("/api/market").catch(() => null),
+      api("/api/market/trend").catch(() => null), loadStatus()]);
     // GitHub is read again by itself when what the app knows is more than a day old.
     if (!fresh && p.github.user && Date.now() - new Date(p.github.at) > 864e5) p = await api("/api/portfolio/refresh", { method: "POST" }).catch(() => p);
   } catch (ex) { toast(ex.message); return; }
@@ -1968,34 +2064,33 @@ async function renderMe(fresh = null) {
   const mine = p.skills.filter(has), wanted = p.skills.filter(r => r.asked);
   const gaps = wanted.filter(r => !has(r)).sort((a, b) => b.asked - a.asked);
   const mark = on => `<i class="mk ${on ? "on" : ""}" role="img" aria-label="${on ? "yes" : "no"}"></i>`;
-  const row = r => `<details class="sk-row"><summary>
+  const share = r => p.postings ? Math.round(100 * r.asked / p.postings) : 0;
+  // One line per skill: how many of the jobs ask for it, and where you show it. A hatched bar is a skill you do not show yet.
+  const row = r => `<details class="sk-row ${r.asked && !has(r) ? "gap" : ""}"><summary>
       <span class="sk-name">${esc(r.name)}</span>
+      <span class="sk-ask">${r.asked ? `<span class="bar-track"><i class="${has(r) ? "" : "open"}" style="width:${share(r)}%"></i></span><b class="num">${share(r)}%</b>` : ""}</span>
       <span class="sk-c">${mark(r.cv)}</span>
       <span class="sk-c num">${r.repos.length || mark(false)}</span>
-      ${li ? `<span class="sk-c">${mark(r.linkedin)}</span>` : ""}
-      <span class="sk-c num ${r.asked ? "" : "none"}">${r.asked || "–"}</span></summary>
+      ${li ? `<span class="sk-c">${mark(r.linkedin)}</span>` : ""}</summary>
     <p class="sk-more small">${skillNote(r, p)}</p></details>`;
-  const groups = p.groups.map(g => [g, p.skills.filter(r => r.group === g).sort((x, y) => has(y) - has(x) || y.asked - x.asked)]).filter(([, rows]) => rows.length);
-  const repos = [...p.github.repos].sort((a, b) => a.done - b.done);
-  const complete = repos.filter(r => r.checked && !r.missing.length).length;
-  const todo = lr ? lr.checks.filter(c => !c.ok) : [];
+  // Skills that under one job in twenty asks for say little: they wait under one line with the ones nobody asked for.
+  const ranked = wanted.sort((x, y) => y.asked - x.asked), asked = ranked.filter(r => share(r) >= 5), extra = [...ranked.filter(r => share(r) < 5), ...p.skills.filter(r => !r.asked && has(r))];
+  const repos = p.github.repos;
   const jobs = state.jobs.filter(j => !["Rejected", "Withdrawn"].includes(j.status));
-  const steps = nextSteps(st, p, gaps);
 
-  const skills = p.skills.length ? `${gaps.length ? `<p class="sk-gaps">Asked for, not shown yet: ${gaps.slice(0, 8).map(r => `<b>${esc(r.name)}</b> <span class="num">${r.asked}</span>`).join(", ")}.</p>` : ""}
+  const skills = p.skills.length ? `${gaps.length ? `<p class="sk-gaps">Asked for, not shown yet: ${gaps.slice(0, 8).map(r => `<b>${esc(r.name)}</b>`).join(", ")}.</p>` : ""}
       <div class="sk ${li ? "" : "no-li"}">
-        <div class="sk-head" aria-hidden="true"><span></span><span>CV</span><span>GitHub</span>${li ? "<span>LinkedIn</span>" : ""}<span>Asked</span></div>
-        ${groups.map(([g, rows]) => `<h3 class="sk-group">${esc(g)}</h3>${rows.map(row).join("")}`).join("")}
-      </div>` : `<p class="muted">Upload your CV or add GitHub, and every skill they show is listed here.</p>`;
+        <div class="sk-head" aria-hidden="true"><span></span><span class="sk-ask-h">Jobs that ask for it</span><span>CV</span><span>GitHub</span>${li ? "<span>LinkedIn</span>" : ""}</div>
+        ${asked.map(row).join("") || `<p class="muted" style="padding:14px 0">No job read yet. Search on Find and the skills they ask for are listed here.</p>`}
+        ${extra.length ? `<details class="weaker"><summary><span>${plural(extra.length, "more skill")} that few or no jobs ask for</span>${icon("chev")}</summary>${extra.map(row).join("")}</details>` : ""}
+      </div>${askedHtml(market)}` : `<p class="muted">Upload your CV or add GitHub, and every skill they show is listed here.</p>`;
   const github = `${repos.length ? `<div class="list">${repos.map(r => `<a class="repo-row" href="${esc(r.url)}" target="_blank" rel="noopener">
-          <span class="who"><span class="company">${esc(r.name)}</span>
-            <span class="small muted">${!r.checked ? "Read again to check it." : r.missing.length ? `Missing: ${esc(r.missing.join(", "))}.` : "Nothing missing."}</span></span>
-          <span class="repo-score num ${r.checked && !r.missing.length ? "full" : ""}">${r.checked ? `${r.done}/${r.total}` : "?"}</span></a>`).join("")}</div>` : ""}
+          <span class="who"><span class="company">${esc(r.name)}</span></span>${icon("open")}</a>`).join("")}</div>` : ""}
       <details class="weaker" ${p.github.user ? "" : "open"}><summary><span>${p.github.user ? `GitHub account: ${esc(p.github.user)}` : "Add your GitHub"}</span>${icon("chev")}</summary>${githubBody(p.github)}</details>`;
-  const linkedin = `${lr ? `${todo.length ? `<ul class="fixes">${todo.map(c => `<li><b>${esc(c.label)}</b><span class="small">${esc(c.tip)}</span>${c.copy ? `<button class="btn btn-sm btn-secondary" type="button" data-copy="${esc(c.copy)}">Copy this headline</button>` : ""}</li>`).join("")}</ul>` : `<p>Nothing to fix.</p>`}
+  const linkedin = `${lr ? `<p>${lr.done ? `On your profile: ${esc(lr.checks.filter(c => c.ok).map(c => c.label.toLowerCase()).join(", "))}.` : "Your profile is added."}</p>
         <div class="row-actions pf-again" style="margin-top:14px"><label class="btn btn-secondary" style="cursor:pointer">Upload a new LinkedIn PDF<input type="file" accept=".pdf" class="sr" data-linkedin-file></label>
           <span class="small muted">On LinkedIn: More, Save to PDF.</span></div>
-        ${lr.done ? `<p class="small muted" style="margin-top:12px">Fine: ${esc(lr.checks.filter(c => c.ok).map(c => c.label.toLowerCase()).join(", "))}.</p>` : ""}`
+`
         : `<p class="muted" style="max-width:60ch">Paste your profile or upload its PDF.</p>`}
       <details class="weaker" ${lr ? "" : "open"}><summary><span>${lr ? "Update your profile text" : "Add your profile"}</span>${icon("chev")}</summary>
         <form class="form" id="linkedin-form" style="padding-top:14px">
@@ -2014,26 +2109,33 @@ async function renderMe(fresh = null) {
         <button class="btn btn-secondary" type="submit">${icon("letter")}Write a letter</button></form>` : ""}`;
   const parts = {
     cv: [st.cv ? (st.review ? `${st.review.score} / 100` : esc(st.cv.filename)) : "Not uploaded", cvBody(st)],
-    skills: [p.skills.length ? `${mine.length} shown${gaps.length ? ` · ${gaps.length} missing` : ""}` : "None yet", skills],
-    market: [market?.n ? `${plural(market.n, "posting")} read` : "Nothing read yet", marketHtml(market)],
-    github: [p.github.user ? `${plural(repos.length, "project")} · ${complete} complete` : "Not added", github],
-    linkedin: [lr ? `${lr.done} of ${lr.total} fine` : "Not added", linkedin],
-    letters: [letters.length ? plural(letters.length, "letter") : "None yet", letterList],
+    skills: [p.skills.length ? `${mine.length} shown${gaps.length ? ` · ${gaps.length} missing` : ""}${p.postings ? ` · ${plural(p.postings, "job")} read` : ""}` : "None yet", skills],
+    market: [trend?.n ? `${plural(trend.n, "posting")} · last 12 weeks` : "Nothing yet", trendHtml(trend)],
+    proof: [[p.github.user && plural(repos.length, "project"), lr && "LinkedIn", letters.length && plural(letters.length, "letter")].filter(Boolean).join(" · ") || "Nothing yet",
+      [["github", p.github.user ? plural(repos.length, "project") : "Not added", github], ["linkedin", lr ? `From ${fmt(p.linkedin.at)}` : "Not added", linkedin],
+        ["letters", letters.length ? plural(letters.length, "letter") : "None yet", letterList]].map(([k, note, body]) =>
+        `<section class="me-block" id="me-${k}"><header class="me-block-head"><h3 class="title-md">${ME_BLOCKS[k]}</h3><span class="s-note">${note}</span></header>${body}</section>`).join("")],
   };
   const lower = f => /^[A-Z][a-z]/.test(f) ? f[0].toLowerCase() + f.slice(1) : f;
+  const covered = asked.filter(has);
+  const stat = (n, label, size, part) => `<button class="sec stat ${size}" type="button" data-me-jump="${part}"><b class="num">${n}</b><span>${label}</span></button>`;
   const section = (k, note, body) => `<section class="me-sec" id="me-${k}" data-part="${k}" aria-labelledby="me-h-${k}">
       <header class="me-sec-head"><h2 class="title-lg" id="me-h-${k}">${ME_PARTS[k]}</h2><span class="s-note">${note}</span></header>${body}</section>`;
-  const to = want in ME_PARTS && !fresh ? want : wasMe ? state.mePart : "";  // after a save you stay on the part you were on
+  const to = want in ME_BLOCKS && !fresh ? want : wasMe ? state.mePart : "";  // after a save you stay on the part you were on
   frame("me", `<section class="me-sec me-top" id="me-top" data-part="top">${head(p.hasCv || repos.length
-      ? `${plural(mine.length, "skill")} shown${p.fields.length ? `, strongest in ${esc(p.fields.map(lower).join(", ").replace(/, ([^,]*)$/, " and $1"))}` : ""}.${gaps.length ? ` ${gaps.length} asked for and missing.` : ""}`
+      ? `${plural(mine.length, "skill")} shown${p.fields.length ? `, strongest in ${esc(p.fields.map(lower).join(", ").replace(/, ([^,]*)$/, " and $1"))}` : ""}.`
       : `Start with your CV.`,
       `<div class="row-actions pf-again"><button class="btn btn-secondary btn-sm" type="button" data-portfolio-refresh>Check everything again</button>
         <span class="small muted">${p.github.at ? `GitHub read ${fmt(p.github.at)}` : "GitHub not added"}${p.linkedin.at ? ` · LinkedIn from ${fmt(p.linkedin.at)}` : ""}</span></div>`)}
-      <section class="next" aria-labelledby="next-h"><h2 class="label" id="next-h">${steps.length ? `${plural(steps.length, "thing")} to do next` : "Do next"}</h2>
-        ${steps.length ? `<ul class="next-list ${first ? "stagger" : ""}">${steps.map((s, n) => `<li style="--i:${n}"><button type="button" data-me-jump="${s.part}">
-            <span class="nx"><b>${esc(s.title)}</b><span class="small clamp2">${esc(s.text)}</span></span><span class="nx-part">${ME_PARTS[s.part]}</span></button></li>`).join("")}</ul>`
-          : `<p class="muted">Nothing. Your CV, GitHub and LinkedIn pass every check.</p>`}
-      </section></section>
+      <div class="bento ${first ? "stagger" : ""}">
+        ${st.review ? stat(st.review.score, "CV score out of 100", "b-2", "cv") : ""}
+        ${stat(mine.length, mine.length === 1 ? "skill shown" : "skills shown", "b-2", "skills")}
+        ${asked.length ? stat(`${covered.length}<small> of ${asked.length}</small>`, "skills jobs ask for that you show", "b-2", "skills") : ""}
+        ${repos.length ? stat(repos.length, repos.length === 1 ? "project on GitHub" : "projects on GitHub", "b-3", "github") : ""}
+        ${letters.length ? stat(letters.length, letters.length === 1 ? "letter written" : "letters written", "b-3", "letters") : ""}
+        ${covered.length ? `<section class="sec b-6"><h2 class="label">Asked most, and you show it</h2>
+          <ul class="bars">${covered.slice(0, 6).map(r => `<li><span class="bar-k">${esc(r.name)}</span><span class="bar-track"><i style="width:${share(r)}%"></i></span><b class="num">${share(r)}%</b></li>`).join("")}</ul></section>` : ""}
+      </div></section>
     ${Object.entries(parts).map(([k, [note, body]]) => section(k, note, body)).join("")}
     <nav class="me-rail" aria-label="Parts of your profile"><span class="me-rail-mark" aria-hidden="true"></span>
       ${[["top", "Overview"], ...Object.entries(ME_PARTS)].map(([k, l]) => `<button type="button" data-me-jump="${k}" aria-label="${l}"><span>${l}</span></button>`).join("")}</nav>`);
@@ -2067,6 +2169,7 @@ async function renderMe(fresh = null) {
   }, { passive: false, signal: state.ctl.signal });
   $$("[data-me-jump]").forEach(b => b.addEventListener("click", () => $(`#me-${b.dataset.meJump}`).scrollIntoView({ block: "start", behavior: calm ? "auto" : "smooth" })));
   $("#letter-new")?.addEventListener("submit", e => { e.preventDefault(); go(`#/job/${encodeURIComponent(e.target.job.value)}/letter`); });
+  $("[data-open-cv]")?.addEventListener("click", openCv);
   if (to && to !== "top") $(`#me-${to}`).scrollIntoView({ block: "start" });
   bindYou();
 }
@@ -2086,15 +2189,26 @@ function cvBody(st) {
     <div style="display:flex;gap:16px;align-items:center;margin:4px 0 14px">
       <div class="ring" style="--p:${r.score};--c:${r.score >= 80 ? "var(--top)" : r.score >= 55 ? "var(--accent)" : "var(--low)"}"><span>${r.score}</span></div>
       <div><p style="font-weight:650">${esc(r.verdict)}</p><p class="tiny muted">${esc(st.cv.filename)} · ${fmt(st.cv.uploadedAt)}</p></div>
-    </div>
-    ${r.fixes?.length ? `<p class="label" style="margin-bottom:6px">To improve</p><ol class="steps" style="margin-bottom:14px">${r.fixes.map(f => `<li><span><b>${esc(f.issue)}.</b> ${esc(f.fix)}</span></li>`).join("")}</ol>` : ""}
-    ${r.missing?.length ? `<p class="label" style="margin-bottom:6px">Often asked, missing</p><div class="chips" style="margin-bottom:14px">${r.missing.map(m => `<span class="tag maybe">${esc(m)}</span>`).join("")}</div>` : ""}` : "";
+    </div>` : "";
   return `${st.cv ? "" : `<p class="small muted" style="margin-bottom:10px">PDF, Word, LaTeX or a zip from Overleaf.</p>`}
     ${reviewHtml}
     <div class="row-actions">
+      ${st.cv ? `<button class="btn btn-primary" type="button" data-open-cv>${icon("open")}Open CV</button>` : ""}
       <label class="btn ${st.cv ? "btn-secondary" : "btn-primary"}" style="cursor:pointer">${st.cv ? "Upload a new CV" : "Upload CV"}<input type="file" accept=".pdf,.docx,.tex,.zip,.txt,.md" class="sr" data-cv></label>
       ${st.cv && st.llm?.online && st.llm.provider === "claude" ? `<button class="btn btn-secondary" type="button" data-deep-review>Deep review</button>` : ""}
     </div>`;
+}
+
+// Your CV as you uploaded it. A file that is not a PDF is shown as the text read from it.
+async function openCv() {
+  const st = state.status || {}, pdf = /\.pdf$/i.test(st.cv?.filename || "");
+  let text = "";
+  if (!pdf) { try { text = await (await fetch("/api/cv/file")).text(); } catch { return toast("The CV could not be opened."); } }
+  openSheet(`<div class="head-row"><h2 id="sheet-title" class="title-lg">Your CV</h2>
+      <a class="btn btn-sm btn-quiet" href="/api/cv/file" target="_blank" rel="noopener">${icon("open")}${pdf ? "Open in a new tab" : "Open as text"}</a></div>
+    <p class="small muted">${esc(st.cv.filename)} · ${fmt(st.cv.uploadedAt)}${pdf ? "" : " · shown as the text Sift read from it"}</p>
+    <div class="cv-view">${pdf ? `<iframe class="cv-file" src="/api/cv/file#view=FitH" title="Your CV"></iframe>` : `<pre class="cv-file cv-text">${esc(text)}</pre>`}</div>`);
+  sheet.classList.add("wide");
 }
 
 function githubBody(g = {}) {
@@ -2306,7 +2420,6 @@ function bindYou() {
       } catch (ex) { toast(ex.message, { ms: 6000 }); b.disabled = false; b.classList.remove("busy"); }
       setLive("");
     }
-    if (b.matches("[data-copy]")) { try { await navigator.clipboard.writeText(b.dataset.copy); toast("Copied"); } catch { toast("Copying is not allowed here."); } }
     if (b.matches("[data-copy-share]")) { try { await navigator.clipboard.writeText(b.dataset.copyShare); toast("Address copied"); } catch { toast("Select the address and copy it."); } }
   }, on);
   root.addEventListener("change", async e => {

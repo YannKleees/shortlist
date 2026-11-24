@@ -105,6 +105,26 @@ def make_shortcut():
     return 0
 
 
+def make_startup(off=False):
+    """Start Sift with Windows, hidden, so it searches by itself while the laptop is on. `off` takes that away again."""
+    if os.name != "nt":
+        print("Starting with the computer is only set up for Windows.")
+        return 1
+    lnk = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Startup" / f"{NAME} in the background.lnk"
+    if off:
+        lnk.unlink(missing_ok=True)
+        print(f"{NAME} no longer starts with Windows.")
+        return 0
+    exe = Path(sys.executable)
+    target = exe.with_name("pythonw.exe") if exe.with_name("pythonw.exe").exists() else exe
+    script = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:SL_LNK); $s.TargetPath = $env:SL_TARGET; "
+              "$s.Arguments = '-m shortlist.launch --background'; $s.WorkingDirectory = $env:SL_ROOT; $s.Save()")
+    subprocess.run(["powershell", "-NoProfile", "-Command", script], check=True,
+                   env={**os.environ, "SL_LNK": str(lnk), "SL_TARGET": str(target), "SL_ROOT": str(ROOT)})
+    print(f"{NAME} now starts with Windows, without a window. Undo with: python -m shortlist.launch --startup --off")
+    return 0
+
+
 def desktop():
     # The Desktop may live in OneDrive.
     for d in (Path.home() / "OneDrive" / "Desktop", Path.home() / "Desktop"):
@@ -117,7 +137,11 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if "--shortcut" in argv:
         return make_shortcut()
+    if "--startup" in argv:
+        return make_startup("--off" in argv)
     os.chdir(ROOT)
+    if "--background" in argv:  # what the Startup entry runs: the app and its searches, without a window
+        return 0 if running() else start_server() and 0
     if not running():
         start_server()
         for _ in range(180):  # the first start after an update can take half a minute

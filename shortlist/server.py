@@ -589,6 +589,17 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
         db.set_cv(con, file.filename, text, data)
         return {"filename": file.filename, "chars": len(text), "rescored": rescore_all(), "review": run_review()}
 
+    @app.get("/api/cv/file")
+    def cv_file():
+        # Your CV as you uploaded it, to look at inside the app. Anything but a PDF is shown as the text read from it.
+        got = db.cv_file(con)
+        if not got:
+            raise HTTPException(404, "No CV uploaded yet.")
+        name, content, text = got
+        if name.lower().endswith(".pdf") and content:
+            return Response(content, media_type="application/pdf", headers={"Content-Disposition": 'inline; filename="cv.pdf"'})
+        return PlainTextResponse(text)
+
     @app.post("/api/cv/review")
     def review_cv(payload: dict = Body(default={})):
         return run_review(deep=payload.get("deep", True))
@@ -967,6 +978,17 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
     def list_finds():
         return finds_api()
 
+    @app.get("/api/finds/map")
+    def finds_map():
+        # Where the open finds are, for the map on Find. The places were looked up when the jobs were scored, so this asks nobody.
+        home = places.locate(setting("home"))
+        spots = {}
+        for f in finds.new():
+            spot = None if f["work_setup"] == "Remote" else places.locate(f["location"] or "", near=home)
+            if spot:
+                spots[f["id"]] = [spot[0], spot[1]]
+        return {"home": {"lat": home[0], "lon": home[1]} if home else None, "spots": spots}
+
     @app.post("/api/finds/search")
     def search_finds():
         p = profile()
@@ -1077,6 +1099,32 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
             find_lock.release()
 
     app.state.find = auto_find
+    tried = set()  # postings that could not be read in this run of the app: not asked for again every ten minutes
+
+    def read_some(limit=8, pause=1.0):
+        """Read a few of the found postings nobody has opened yet, so their score and the market numbers come from the
+        full text without you opening Find. Returns how many were read."""
+        if not find_lock.acquire(blocking=False):
+            return 0
+        try:
+            done = 0
+            for f in [f for f in finds.new() if not f["read"] and f["source"] != "Indeed" and f["id"] not in tried][:limit]:
+                tried.add(f["id"])
+                try:
+                    text = discover.read(f, fetch=fetch)
+                    if text:
+                        finds.update(f["id"], {**score_find(f, text), "text": text[:20000], "read": 1})
+                        done += 1
+                except Exception:
+                    pass
+                time.sleep(pause)
+            if done:
+                fold_twins()
+            return done
+        finally:
+            find_lock.release()
+
+    app.state.read_some = read_some
 
     @app.post("/api/finds/{fid}/read")
     def read_find(fid: str):
@@ -1115,6 +1163,21 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
                 row["no"] += j["status"] == "Rejected"
         return {**insights.market(rows, mine=find_skills(evidence()), spoken=spoken()), "taste": taste().api(), "answers": list(sent.values()),
                 "folded": sum(1 for f in finds.all() if f["state"] == "twin"), "hasCv": bool(cv_text())}
+
+    @app.get("/api/market/trend")
+    def market_trend():
+        # Every posting Sift has seen, by the week it was posted. A copy of a job on a second site counts once.
+        seen = [f for f in finds.all() if f["state"] != "twin"]
+        names = []
+
+        def one_name(company):  # "LIST" and "Luxembourg Institute of Science and Technology (LIST)" are one employer
+            hit = next((n for n in names if company and discover.same_company(company, n)), None)
+            if not hit and company:
+                names.append(company)
+            return hit or company
+        rows = [{"title": f["title"], "text": f["text"], "company": one_name(f["company"].strip()), "score": f["score"],
+                 "day": f["posted"] or f["found_at"]} for f in seen]
+        return insights.trend(rows, mine=find_skills(evidence()), since=min((f["found_at"] for f in seen), default=""))
 
     @app.post("/api/finds/{fid}/save")
     def save_find(fid: str):

@@ -603,3 +603,5 @@ def test_a_job_far_from_the_border_town_it_was_found_for_is_left_out(tmp_path):
     c.put("/api/settings", json={"home": "Luxembourg", "profile": {"roles": "Data Scientist", "where": "Luxembourg", "border": True}})
     found = {f["id"]: f["distanceKm"] for f in c.post("/api/finds/search").json()["items"]}
     assert set(found) == {"li-1", "li-3"} and 30 < found["li-1"] < 50
+    on_map = c.get("/api/finds/map").json()
+    assert on_map["home"] == {"lat": 49.61, "lon": 6.13} and on_map["spots"] == {"li-1": [49.75, 6.64], "li-3": [49.61, 6.13]}

@@ -293,6 +293,17 @@ def test_api_follow_up_moves_after_you_write_again(client):
     assert client.get(f"/api/jobs/{jid}").json()["followUp"] == "2026-10-19"
 
 
+def test_the_cv_can_be_opened_again(tmp_path):
+    c = signed_in(create_app(tmp_path / "a.db", fetch=lambda url: "", wiki_get=None, geo_get=None, env={}))
+    assert c.get("/api/cv/file").status_code == 404
+    c.post("/api/cv", files={"file": ("cv.txt", b"Jane Example. Data scientist with Python and SQL.", "text/plain")})
+    r = c.get("/api/cv/file")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/plain") and "Jane Example" in r.text, "not a PDF: the text read from it"
+    db.set_cv(db.connect(tmp_path / "a.db"), "cv.pdf", "Jane Example", b"%PDF-1.4 the file")
+    r = c.get("/api/cv/file")
+    assert r.headers["content-type"] == "application/pdf" and r.content == b"%PDF-1.4 the file" and "inline" in r.headers["content-disposition"]
+
+
 def test_api_new_cv_rescores_jobs_but_keeps_edits(client):
     jid = client.post("/api/jobs", json={"company": "Acme", "role": "NLP Intern", "pros": "My own note."}).json()["id"]
     r = client.post("/api/cv", files={"file": ("cv.txt", b"MSc data science. Python, NLP, scikit-learn.", "text/plain")}).json()

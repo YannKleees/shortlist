@@ -148,6 +148,29 @@ def test_the_same_posting_on_two_sites_is_told_by_its_words():
     assert insights.twins([("a", posting(BI, 1)), ("b", posting(BI, 2) + ML)]) == [], "two jobs in one department are still two jobs"
 
 
+def test_the_market_is_followed_from_week_to_week():
+    from datetime import date
+    today = date(2026, 11, 25)  # a Wednesday: its week began on the 23rd
+    rows = [{"title": "Data Analyst", "text": posting(BI, i), "company": "Contoso", "score": 50, "day": "2026-10-06"} for i in range(12)]
+    rows += [{"title": "Machine Learning Engineer", "text": posting(ML, i), "company": "Northwind", "score": 80, "day": "2026-11-17"} for i in range(12)]
+    rows += [{"title": "Data Analyst", "text": "", "company": "Fabrikam", "score": 65, "day": "2026-11-24"}, {"title": "Old", "text": "", "day": "2025-01-01"},
+             {"title": "No day", "text": ""}]
+    t = insights.trend(rows, mine=["Python", "PyTorch", "Machine learning"], today=today, since="2026-11-10", top=20)
+    assert t["n"] == 25 and t["read"] == 24 and len(t["weeks"]) == 12 and insights.trend([], today=today) == {"n": 0}
+    last, week = t["weeks"][-1], {w["week"]: w for w in t["weeks"]}
+    assert last == {"week": "2026-11-23", "n": 1, "fit": 1, "early": False, "open": True}
+    assert week["2026-10-05"]["early"] and week["2026-10-05"]["n"] == 12 and not week["2026-11-09"]["early"], "seen only if still open when the watching began"
+    assert t["fit"] == {"now": 13, "before": 0}
+    by = {s["name"]: s for s in t["skills"]}
+    assert by["Power BI"]["now"] == 0 and by["Power BI"]["before"] == 100 and by["Power BI"]["change"] == -100 and not by["Power BI"]["have"]
+    assert by["PyTorch"]["change"] == 100 and by["PyTorch"]["have"] and by["PyTorch"]["weeks"][-2] == 100 and by["PyTorch"]["weeks"][-1] is None
+    fields = {f["name"]: f["change"] for f in t["fields"]}
+    assert fields["ML engineering"] == 100 and fields["Analytics and BI"] == -100
+    assert t["cover"]["now"] > t["cover"]["before"], "the newer postings name more of what you show"
+    assert t["employers"] == [{"name": "Contoso", "n": 12, "best": 50}, {"name": "Northwind", "n": 12, "best": 80}], \
+        "who posted most in the last eight weeks; one posting is no pattern, so Fabrikam is left out"
+
+
 def test_the_market_counts_what_postings_ask_for():
     rows = [{"title": "Data Analyst", "text": posting(BI, i) + "Fluent French is required. At least 2 years of experience.", "source": "jobs.lu", "score": 50,
              "state": "new"} for i in range(8)]

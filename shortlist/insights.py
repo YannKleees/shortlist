@@ -1,16 +1,18 @@
 """What the postings say when you read them all at once.
 
-Four tools, all on text the app already holds and all with scikit-learn on your own machine:
+Five tools, all on text the app already holds and all with scikit-learn on your own machine:
 
     twins    the same posting on two sites, told by its words (TF-IDF, cosine) when company and title do not agree
     market   what the jobs out there ask for: skills, languages, years, and which site brings the jobs that fit
     kinds    the kinds of job among them, grouped by the skills they name (k-means, k picked by silhouette)
+    trend    how all of that moves from week to week: how many jobs are posted, which skills and fields gain or lose
     Taste    a small model of your own choices: it learns from what you saved and what you skipped
 """
 
 import re
 import warnings
 from collections import Counter
+from datetime import date, timedelta
 
 import numpy as np
 from sklearn.cluster import KMeans
@@ -169,3 +171,72 @@ class Taste:
     def api(self):
         return {"ready": self.ready, "liked": self.liked, "passed": self.passed, "need": MIN_EACH, "right": self.right,
                 "of": self.liked + self.passed, "auc": self.auc, "pull": self.pull, "push": self.push}
+
+
+# The market over time
+
+FIELDS = {"data_science": "Data science", "ml_engineering": "ML engineering", "analytics": "Analytics and BI",
+          "data_engineering": "Data engineering", "other": "Other"}
+WEEK_MIN, PERIOD_MIN = 5, 10  # postings a week, and a period of weeks, need before a share of them is worth showing
+
+
+def trend(rows, mine=(), today=None, since="", weeks=12, recent=4, top=10):
+    """How the postings change from week to week. `rows` are dicts with title, text, company, score and day (the day
+    the job was posted). Counts are per week of posting; shares (a skill, a field, what you cover) are taken from the
+    postings whose text was read. `since` is the day the watching began: a week before it only holds the postings that
+    were still open then, so its count is too low. The last `recent` weeks are set against the weeks before them."""
+    today = today or date.today()
+    this = today - timedelta(days=today.weekday())
+    starts = [this - timedelta(weeks=i) for i in range(weeks - 1, -1, -1)]
+    mine, by = set(mine), {s: [] for s in starts}
+    for r in rows:
+        try:
+            day = date.fromisoformat(str(r.get("day") or "")[:10])
+        except ValueError:
+            continue
+        week = day - timedelta(days=day.weekday())
+        if week not in by:
+            continue
+        text, title = r.get("text") or "", r.get("title") or ""
+        read = len(text) >= TWIN_TEXT
+        named = set(find_skills(f"{title}\n{text}")) if read else set()
+        facts = rule_extract(text, title) if read else {}
+        by[week].append({**r, "read": read, "named": named, "field": facts.get("domain"), "years": facts.get("years_required"),
+                         "cover": len(named & mine) / len(named) if named else None})
+    if not any(by.values()):
+        return {"n": 0}
+    now, before = [r for s in starts[-recent:] for r in by[s]], [r for s in starts[:-recent] for r in by[s]]
+
+    def share(rs, test, least):
+        rs = [r for r in rs if r["read"]]
+        return _share(sum(1 for r in rs if test(r)), len(rs)) if len(rs) >= least else None
+
+    def cover(rs, least):
+        vals = [r["cover"] for r in rs if r["cover"] is not None]
+        return round(100 * sum(vals) / len(vals)) if len(vals) >= least else None
+
+    def series(test):
+        a, b = share(now, test, PERIOD_MIN), share(before, test, PERIOD_MIN)
+        return {"weeks": [share(by[s], test, WEEK_MIN) for s in starts], "now": a, "before": b, "change": a - b if a is not None and b is not None else None}
+
+    asked = Counter(s for r in now + before for s in r["named"])
+    ranked = [s for s, _ in sorted(asked.items(), key=lambda x: (-x[1], x[0]))[:top]]  # the most asked, the same order every time
+    employers = Counter(r["company"].strip() for s in starts[-8:] for r in by[s] if (r.get("company") or "").strip())
+    start = None
+    try:
+        start = date.fromisoformat(since[:10])
+    except ValueError:
+        pass
+    return {
+        "n": len(now) + len(before), "read": sum(1 for r in now + before if r["read"]), "since": start.isoformat() if start else "",
+        "weeks": [{"week": s.isoformat(), "n": len(by[s]), "fit": sum(1 for r in by[s] if (r.get("score") or 0) >= 60),
+                   "early": bool(start and s + timedelta(days=6) < start), "open": s == this} for s in starts],
+        "fit": {"now": sum(1 for r in now if (r.get("score") or 0) >= 60), "before": sum(1 for r in before if (r.get("score") or 0) >= 60)},
+        "skills": [{"name": s, "have": s in mine, **series(lambda r, s=s: s in r["named"])} for s in ranked],
+        "fields": [{"name": label, **series(lambda r, k=k: r["field"] == k)} for k, label in FIELDS.items()
+                   if any(r["field"] == k for r in now + before)],
+        "starters": series(lambda r: r["years"] is None or r["years"] <= 1),
+        "cover": {"weeks": [cover(by[s], WEEK_MIN) for s in starts], "now": cover(now, PERIOD_MIN), "before": cover(before, PERIOD_MIN)},
+        "employers": [{"name": name, "n": n, "best": max((r.get("score") or 0) for s in starts[-8:] for r in by[s] if (r.get("company") or "").strip() == name)}
+                      for name, n in employers.most_common(6) if n >= 2],
+    }

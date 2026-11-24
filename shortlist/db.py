@@ -245,6 +245,12 @@ def set_cv(con, filename, text, content):
     con.commit()
 
 
+def cv_file(con):
+    """The CV as it was uploaded: (filename, the file itself, the text read from it), or None."""
+    r = con.execute("SELECT filename, content, text FROM cv ORDER BY id DESC LIMIT 1").fetchone()
+    return (r["filename"], bytes(r["content"] or b""), r["text"]) if r else None
+
+
 def get_cv(con):
     r = con.execute("SELECT id, filename, text, uploaded_at FROM cv ORDER BY id DESC LIMIT 1").fetchone()
     return dict(r) if r else None
