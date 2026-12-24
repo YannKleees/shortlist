@@ -1154,3 +1154,29 @@ textarea.field.field-short { min-height: 64px; font: 400 13.5px/1.5 var(--mono);
 }
 @media (max-width: 520px) { .bars li { grid-template-columns: minmax(0, 8.5rem) minmax(0, 1fr) 2.8rem; gap: 8px; } }
 @media (prefers-reduced-motion: reduce) { .bars .bar-track i { animation: none; } }
+
+/* Applied: the days you applied on, above the list. A filled day has an application; with room it names the company. */
+.signals { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 6px; }
+.signals .signal { margin-top: 0; }
+.on-day { font-size: 13px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.ap-cal { container-type: inline-size; margin-bottom: 22px; }
+.ap-total { margin-left: 10px; font: 400 14px/1 var(--font); letter-spacing: 0; color: var(--ink-3); white-space: nowrap; }
+.ap-cal .icon-btn:disabled { opacity: .3; cursor: default; }
+.ap-cal .cal-day { aspect-ratio: auto; min-width: 0; height: 44px; min-height: 0; padding: 4px; align-content: start; }
+.ap-cal .cal-day.has { background: var(--ink); color: var(--on-ink); }
+.ap-cal .cal-day.today:not(.has) b { background: none; color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--ink); }
+.ap-cal .cal-day.today.has b { background: var(--on-ink); color: var(--ink); }
+.ap-cal .cal-day[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--ink), inset 0 0 0 4px var(--bg); }
+.ap-names { display: none; }
+.ap-count { position: absolute; right: 6px; bottom: 5px; font-size: 11px; line-height: 1; }
+.ap-note { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; margin-top: 8px; font-size: 14px; color: var(--ink-2); }
+.ap-note .link { min-height: 36px; }
+@media (hover: hover) { .ap-cal button.cal-day.has:hover { background: var(--ink-2); } }
+@media (pointer: coarse) { .ap-note .link { min-height: 44px; } .ap-cal .cal-nav .icon-btn { width: 44px; height: 44px; } }
+@container (max-width: 420px) { .ap-total { display: block; margin: 4px 0 0; } .ap-cal [data-month="today"] { display: none; } }
+@container (min-width: 560px) {
+  .ap-cal .cal-day { height: 62px; padding: 5px 6px; }
+  .ap-names { display: grid; width: 100%; min-width: 0; margin-top: 2px; font-size: 11.5px; line-height: 1.3; }
+  .ap-names > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ap-count { display: none; }
+}

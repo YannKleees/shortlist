@@ -146,7 +146,10 @@ test("payPerYear reads the pay a posting states", () => {
 test("nextAction names the one thing to do", () => {
   assert.equal(nextAction({ status: "To apply", hasText: false }, TODAY).text, "Paste the job text");
   assert.equal(nextAction({ status: "To apply", hasText: true, deadline: "2026-11-09" }, TODAY).tone, "low");
-  assert.equal(nextAction({ status: "Applied", cvSent: 1, followUp: "2026-11-01" }, TODAY).text, "Follow up today");
+  assert.equal(nextAction({ status: "Applied", cvSent: 1, followUp: TODAY }, TODAY).text, "Follow up today");
+  assert.equal(nextAction({ status: "Applied", cvSent: 1, followUp: "2026-11-01" }, TODAY).text, "Follow up 7 days late");
+  assert.equal(nextAction({ status: "Applied", cvSent: 1, appliedOn: "2026-11-05" }, TODAY).text, "Waiting 3 days");
+  assert.deepEqual(nextAction({ status: "To apply", hasText: true, deadline: "2026-11-20" }, TODAY), { text: "Apply by 20.11.", tone: "" });
   assert.equal(nextAction({ status: "Applied", cvSent: 1, followUp: "2026-12-01" }, TODAY).text, "Waiting");
 });
 
@@ -162,4 +165,36 @@ test("parseSearch turns a sentence into filter choices and leaves the rest as wo
   assert.deepEqual(parseSearch("hybrid or remote, full time, last 3 days"), { filter: { age: 3, setup: ["Remote", "Hybrid"], hours: ["Full time"] }, words: [] });
   assert.deepEqual(parseSearch("fit over 60 last 14 days"), { filter: { fit: 60, age: 14 }, words: [] });
   assert.deepEqual(parseSearch("  "), { filter: {}, words: [] });
+});
+
+import { sortApplied, appliedMonth, todayISO } from "../logic.js";
+
+test("a deadline in the next days comes before a better fit", () => {
+  const jobs = [{ id: "a", status: "To apply", fit: "Top pick" }, { id: "b", status: "To apply", fit: "Maybe", deadline: "2026-11-10" },
+    { id: "c", status: "To apply", fit: "Good", deadline: "2026-11-01" }];
+  assert.deepEqual(sortJobs(jobs, TODAY).map(j => j.id), ["b", "a", "c"]);
+});
+
+test("sortApplied puts due follow ups first, then the newest application", () => {
+  const jobs = [
+    { id: "none", status: "Applied" },
+    { id: "old", status: "Applied", appliedOn: "2026-10-20", repliedOn: "2026-10-25", followUp: "2026-10-30" },
+    { id: "new", status: "Applied", appliedOn: "2026-11-07", followUp: "2026-11-17" },
+    { id: "due", status: "Applied", appliedOn: "2026-10-01", followUp: "2026-10-11" },
+  ];
+  assert.deepEqual(sortApplied(jobs, TODAY).map(j => j.id), ["due", "new", "old", "none"]);
+});
+
+test("appliedMonth puts each application on its day, weeks starting on Monday", () => {
+  const { lead, days } = appliedMonth([{ id: "a", appliedOn: "2026-11-05" }, { id: "b", appliedOn: "2026-11-05" }, { id: "c", appliedOn: "2026-10-05" }], "2026-11");
+  assert.equal(lead, 6, "1 November 2026 is a Sunday");
+  assert.equal(days.length, 30);
+  assert.deepEqual(days[4].jobs.map(j => j.id), ["a", "b"]);
+  assert.equal(days.reduce((n, d) => n + d.jobs.length, 0), 2);
+  assert.equal(appliedMonth([], "2028-02").days.length, 29);
+});
+
+test("todayISO is the day on your own clock", () => {
+  assert.equal(todayISO(new Date(2026, 11, 24, 0, 30)), "2026-12-24");
+  assert.equal(todayISO(new Date(2026, 11, 24, 23, 30)), "2026-12-24");
 });

@@ -15,7 +15,8 @@ const TEXT_FIELDS = ["company", "role", "location", "source", "pros", "cons", "n
 const DATE_FIELDS = ["deadline", "appliedOn", "followUp"];
 const FIT_RANK = Object.fromEntries(FITS.map((f, i) => [f, i]));
 
-export const todayISO = (d = new Date()) => d.toISOString().slice(0, 10);
+// The day on your own clock: in UTC it would still be yesterday just after midnight.
+export const todayISO = (d = new Date()) => new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
 
 export function addDays(iso, n) {
   const d = new Date(iso + "T12:00:00Z");
@@ -121,13 +122,33 @@ export function filterJobs(jobs, { group = "active", query = "", hybridOnly = fa
     (!q || `${j.company} ${j.role} ${j.location} ${j.summary || ""}`.toLowerCase().includes(q)));
 }
 
+// A deadline in the next three days, on a job you have not applied to yet.
+const closesSoon = (job, today) => job.status === "To apply" && isDate(job.deadline || "") && job.deadline >= today && job.deadline <= addDays(today, 3);
+
 export function sortJobs(jobs, today = todayISO()) {
-  const urgent = j => (isFollowUpDue(j, today) ? 0 : 1);
+  const urgent = j => (isFollowUpDue(j, today) || closesSoon(j, today) ? 0 : 1);
   const fit = j => FIT_RANK[j.fit] ?? FITS.length;
   const score = j => (typeof j.score === "number" ? j.score : -1);
   const due = j => j.deadline || "9999-12-31";
   return [...jobs].sort((a, b) =>
     urgent(a) - urgent(b) || fit(a) - fit(b) || score(b) - score(a) || due(a).localeCompare(due(b)) || String(a.id).localeCompare(String(b.id)));
+}
+
+// Applications: the follow ups that are due first, then the newest one. Without a date they go last.
+export const sortApplied = (jobs, today = todayISO()) => [...jobs].sort((a, b) =>
+  isFollowUpDue(b, today) - isFollowUpDue(a, today) || (b.appliedOn || "").localeCompare(a.appliedOn || "") || String(a.id).localeCompare(String(b.id)));
+
+const daysBetween = (a, b) => Math.round((new Date(b + "T12:00:00Z") - new Date(a + "T12:00:00Z")) / 864e5);
+
+// One month of applications, weeks starting on Monday: { lead: empty cells before the 1st, days: [{ date, jobs }] }.
+export function appliedMonth(jobs, ym) {
+  const [y, m] = ym.split("-").map(Number);
+  const lead = (new Date(Date.UTC(y, m - 1, 1)).getUTCDay() + 6) % 7, n = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const days = Array.from({ length: n }, (_, i) => {
+    const date = `${ym}-${String(i + 1).padStart(2, "0")}`;
+    return { date, jobs: jobs.filter(j => j.appliedOn === date) };
+  });
+  return { lead, days };
 }
 
 export function summarize(jobs, today = todayISO()) {
@@ -162,13 +183,19 @@ export function nextAction(job, today = todayISO()) {
   if (job.status === "To apply") {
     if (job.hasText === false) return { text: "Paste the job text", tone: "maybe" };
     if (job.deadline && job.deadline < today) return { text: "Deadline passed", tone: "low" };
-    if (job.deadline && job.deadline <= addDays(today, 3)) return { text: `Apply by ${job.deadline.slice(8, 10)}.${job.deadline.slice(5, 7)}.`, tone: "low" };
+    if (job.deadline) return { text: `Apply by ${job.deadline.slice(8, 10)}.${job.deadline.slice(5, 7)}.`, tone: closesSoon(job, today) ? "low" : "" };
     return { text: "", tone: "" };
   }
-  if (isFollowUpDue(job, today)) return { text: "Follow up today", tone: "low" };
+  if (isFollowUpDue(job, today)) {
+    const late = daysBetween(job.followUp, today);
+    return { text: late ? `Follow up ${late} ${late === 1 ? "day" : "days"} late` : "Follow up today", tone: "low" };
+  }
   if (job.status === "Interview") return { text: "Interview", tone: "top" };
   if (job.repliedOn && GROUPS.progress.includes(job.status)) return { text: "They replied", tone: "top" };
-  if (isWaiting(job)) return { text: "Waiting", tone: "" };
+  if (isWaiting(job)) {
+    const n = isDate(job.appliedOn || "") ? daysBetween(job.appliedOn, today) : 0;
+    return { text: n > 0 ? `Waiting ${n} ${n === 1 ? "day" : "days"}` : "Waiting", tone: "" };
+  }
   return { text: job.status, tone: "" };
 }
 

@@ -232,6 +232,13 @@ def list_events(con, job_id):
     return [dict(r) for r in con.execute("SELECT * FROM events WHERE job_id = ? ORDER BY date DESC, id DESC", (job_id,))]
 
 
+def move_applied(con, job_id, old, new):
+    """Move the "Applied" entry to the day you really applied. A confirmation keeps the day of its mail."""
+    con.execute("UPDATE events SET date = ? WHERE job_id = ? AND kind = 'Applied' AND substr(date, 1, 10) = ? AND text NOT LIKE 'Confirmation:%'",
+                (new, job_id, old))
+    con.commit()
+
+
 def delete_event(con, eid):
     con.execute("DELETE FROM events WHERE id = ?", (eid,))
     con.commit()

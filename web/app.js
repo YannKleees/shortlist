@@ -1,6 +1,6 @@
 // Sift: one page app. Routes live in the hash: #/, #/find, #/calendar, #/mail (both reached from Jobs), #/me/<part>, #/settings/<part>, #/job/<id>,
 // #/job/<id>/letter, #/join/<token>.
-import { STATUSES, RELATIONS, GROUPS, WORK_SETUPS, sortJobs, isFollowUpDue, todayISO, addDays, searchJobs, nextAction, payPerYear, parseSearch } from "./logic.js";
+import { STATUSES, RELATIONS, GROUPS, WORK_SETUPS, sortJobs, sortApplied, appliedMonth, isFollowUpDue, todayISO, addDays, searchJobs, nextAction, payPerYear, parseSearch } from "./logic.js";
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -354,6 +354,7 @@ function card(j, i) {
   const fresh = state.mails.some(m => !m.seen && m.jobId === j.id);
   const act = fresh ? { text: "New mail", tone: "top" }
     : isOwner() ? nextAction(j) : { text: j.status === "To apply" ? "" : j.status, tone: j.status === "Interview" ? "top" : "" };
+  const applied = isOwner() && j.appliedOn && j.status !== "To apply" ? `<span class="on-day">Applied ${fmt(j.appliedOn)}</span>` : "";
   const who = fromWho(j);
   const vt = state.lastJob === j.id;
   const name = n => vt ? `style="view-transition-name: ${n}"` : "";
@@ -362,7 +363,7 @@ function card(j, i) {
       <span class="company" ${name("job-company")}>${esc(j.role || j.company || "Job")}</span>
       ${j.role ? `<span class="role">${esc(j.company || "Company unknown")}</span>` : ""}
       ${meta || who ? `<span class="meta">${meta}${who ? `${meta ? " · " : ""}from ${esc(who)}` : ""}</span>` : ""}
-      ${act.text ? `<span class="signal ${act.tone}">${esc(act.text)}</span>` : ""}
+      ${act.text || applied ? `<span class="signals">${act.text ? `<span class="signal ${act.tone}">${esc(act.text)}</span>` : ""}${applied}</span>` : ""}
     </span>
     ${scoreBadge(j, "", name("job-score"))}
   </a>`;
@@ -409,7 +410,7 @@ function renderJobs() {
   frame("jobs", `
     <header class="screen-head">${head}</header>
     ${installHint()}
-    ${owner && !state.status?.cv && state.loaded ? onboarding() : ""}
+    ${owner && state.status && !state.status.cv && state.loaded ? onboarding() : ""}
     <div class="home"><div class="map home-map" id="home-map" hidden><div class="canvas"></div></div><div>
     ${state.jobs.length > SEARCH_FROM ? `<div class="search" style="margin-bottom:12px">
       ${icon("search")}
@@ -422,7 +423,9 @@ function renderJobs() {
       ${[["active", "To apply"], ["progress", "Applied"], ["done", "Closed"]].map(([g, l]) =>
         `<button class="segment" role="tab" type="button" data-group="${g}" aria-selected="${state.group === g}">${l}<span class="count">${counts[g]}</span></button>`).join("")}
     </div>` : ""}
+    <div id="applied"></div>
     <div id="list" class="list"></div></div></div>`);
+  $("#applied").addEventListener("click", onAppliedClick);
   $("[data-hide-hint]")?.addEventListener("click", e => { store.set("hint-install", "1"); e.target.closest(".callout").remove(); });
   $$("[data-group]").forEach(b => b.addEventListener("click", () => switchGroup(b.dataset.group)));
   $("[data-onboard-cv]")?.addEventListener("change", uploadCv);
@@ -477,6 +480,7 @@ function switchGroup(g) {
   if (!isOwner()) return;
   const order = Object.keys(GROUPS), dir = Math.sign(order.indexOf(g) - order.indexOf(state.group));
   state.group = g; store.set("group", g);
+  state.applied = null;
   renderList();
   drawHomeMap();
   const list = $("#list");
@@ -510,8 +514,10 @@ function renderList() {
   if (!list) return;
   placeThumb();
   if (!state.loaded) { list.innerHTML = '<div class="skeleton"></div>'.repeat(4); return; }
+  paintApplied();
+  const inGroup = state.jobs.filter(j => GROUPS[state.group].includes(j.status)), day = state.applied?.day;
   const shown = isOwner()
-    ? sortJobs(state.jobs.filter(j => GROUPS[state.group].includes(j.status)))
+    ? day ? sentJobs().filter(j => j.appliedOn === day) : state.group === "active" ? sortJobs(inGroup) : sortApplied(inGroup)
     : [...state.jobs].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   list.classList.toggle("stagger", !state.painted && !reduced());
   state.painted = true;
@@ -529,6 +535,89 @@ function renderList() {
     $(".score", a).style.viewTransitionName = "job-score";
     $(".company", a).style.viewTransitionName = "job-company";
   }));
+}
+
+// Applied: a month with the days you applied on. It counts every application, also the ones that are closed by now.
+// A day shows what you sent that day in the list below.
+const sentJobs = () => state.jobs.filter(j => j.appliedOn && j.status !== "To apply");
+const undated = () => state.jobs.filter(j => GROUPS.progress.includes(j.status) && !j.appliedOn);
+
+function paintApplied() {
+  const box = $("#applied");
+  if (!box) return;
+  const sent = sentJobs(), missing = undated();
+  if (!isOwner() || state.group !== "progress" || !(sent.length || missing.length)) { box.innerHTML = ""; return; }
+  const today = todayISO(), dates = sent.map(j => j.appliedOn).sort();
+  const cal = state.applied ||= { month: monthOf(today), day: "" };
+  if (cal.day && !dates.includes(cal.day)) cal.day = "";  // its last application moved to another day
+  const { lead, days } = appliedMonth(sent, cal.month), n = days.reduce((k, d) => k + d.jobs.length, 0);
+  const first = monthOf(dates[0] || today), last = [monthOf(dates.at(-1) || today), monthOf(today)].sort()[1];
+  const open = store.get("applied-cal") !== "0";
+  const cell = d => {
+    const label = `<b class="num">${+d.date.slice(8)}</b>`, cls = `cal-day ${d.date === today ? "today" : ""}`;
+    if (!d.jobs.length) return `<span class="${cls}">${label}</span>`;
+    const names = d.jobs.map(j => j.company || j.role || "Job");
+    return `<button class="${cls} has" type="button" data-day="${d.date}" aria-pressed="${cal.day === d.date}" title="${esc(names.join(", "))}"
+      aria-label="${esc(dayName(d.date))}, applied to ${esc(names.join(", "))}">${label}
+      <span class="ap-names">${names.slice(0, names.length > 2 ? 1 : 2).map(x => `<span>${esc(x)}</span>`).join("")}${names.length > 2 ? `<span class="num">+${names.length - 1}</span>` : ""}</span>
+      ${names.length > 1 ? `<span class="ap-count num">${names.length}</span>` : ""}</button>`;
+  };
+  box.innerHTML = `<section class="ap-cal" aria-label="When you applied">
+    <div class="cal-bar"><h2 class="title-md">${monthName(cal.month)}<span class="ap-total">${n ? `${n} applied` : "none applied"}</span></h2>
+      <span class="cal-nav">${open ? `${cal.month === monthOf(today) ? "" : `<button class="btn btn-sm btn-quiet" type="button" data-month="today">Today</button>`}
+        <button class="icon-btn" type="button" data-month="-1" aria-label="Month before" ${cal.month <= first ? "disabled" : ""}>${icon("back")}</button>
+        <button class="icon-btn flip" type="button" data-month="1" aria-label="Month after" ${cal.month >= last ? "disabled" : ""}>${icon("back")}</button>` : ""}
+        <button class="btn btn-sm btn-quiet" type="button" data-fold aria-expanded="${open}">${open ? "Hide" : "Show"}</button></span></div>
+    ${open ? `<div class="cal-week">${["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].map(x => `<span>${x}</span>`).join("")}</div>
+    <div class="cal-grid">${'<span class="cal-day out"></span>'.repeat(lead)}${days.map(cell).join("")}</div>` : ""}
+    ${missing.length && !cal.day ? `<p class="ap-note">${plural(missing.length, "application")} without a date.<button class="link" type="button" data-undated>Add the date</button></p>` : ""}
+    ${cal.day ? `<p class="ap-note"><b>${esc(dayName(cal.day))}</b><button class="link" type="button" data-all>Show all</button></p>` : ""}
+  </section>`;
+}
+
+function onAppliedClick(e) {
+  const b = e.target.closest("button"), cal = state.applied;
+  if (!b) return;
+  let back = "";  // the button is drawn again, so the keyboard goes back to it
+  if (b.dataset.month) {
+    cal.month = b.dataset.month === "today" ? monthOf(todayISO()) : shiftMonth(cal.month, +b.dataset.month);
+    cal.day = "";
+    back = `[data-month="${b.dataset.month}"]`;
+  } else if (b.dataset.day) {
+    cal.day = cal.day === b.dataset.day ? "" : b.dataset.day;
+    back = `[data-day="${b.dataset.day}"]`;
+  } else if (b.matches("[data-fold]")) {
+    store.set("applied-cal", store.get("applied-cal") === "0" ? "1" : "0");
+    cal.day = "";
+    back = "[data-fold]";
+  } else if (b.matches("[data-all]")) { back = `[data-day="${cal.day}"]`; cal.day = ""; }
+  else if (b.matches("[data-undated]")) return askAppliedOn(undated()[0]);
+  renderList();
+  ($(`#applied ${back}:not(:disabled)`) || $("#applied [data-month]:not(:disabled)"))?.focus({ preventScroll: true });
+}
+
+function askAppliedOn(j) {
+  openSheet(`
+    <h2 id="sheet-title" class="title-lg">When did you apply?</h2>
+    <p class="muted" style="margin-top:4px">${esc([j.role, j.company].filter(Boolean).join(" at "))}</p>
+    <form class="form" id="applied-form">
+      <label class="field-label">Day<input class="field" type="date" name="day" required max="${todayISO()}" value="${esc(j.appliedOn || todayISO())}"></label>
+      <p class="error" data-error role="alert"></p>
+      <button class="btn btn-primary btn-lg" type="submit">Save</button>
+    </form>`, sh => {
+    const f = $("#applied-form", sh);
+    f.addEventListener("submit", async e => {
+      e.preventDefault();
+      try {
+        const saved = await api(`/api/jobs/${encodeURIComponent(j.id)}`, { method: "PATCH", json: { appliedOn: f.day.value } });
+        const i = state.jobs.findIndex(x => x.id === j.id);
+        if (i >= 0) state.jobs[i] = { ...state.jobs[i], ...saved };
+        closeSheet(); toast(`Applied on ${fmt(saved.appliedOn)}`);
+        if (parseRoute().name === "job" && state.job?.id === j.id) reloadJob();
+        else if ($("#list")) renderList();
+      } catch (ex) { $("[data-error]", f).textContent = ex.message; }
+    });
+  });
 }
 
 function emptyState() {
@@ -1779,7 +1868,7 @@ async function patchJob(fields, msg) {
     if (i >= 0) state.jobs[i] = { ...state.jobs[i], ...j };
     refreshJobParts();
     if (msg) toast(msg);
-    if (fields.status) reloadJob();
+    if (fields.status || fields.appliedOn) reloadJob();  // the timeline changed too
   } catch (ex) { state.job = before; refreshJobParts(); toast(ex.message); }
 }
 
@@ -1801,7 +1890,12 @@ function bindJob() {
     const b = e.target.closest("button");
     if (!b) return;
     const act = b.dataset.do;
-    if (act === "applied") { celebrate(b); patchJob({ status: "Applied" }, "Marked as applied. Sift reminds you to follow up in 10 days."); }
+    if (act === "applied") {
+      const j = state.job;
+      celebrate(b);
+      await patchJob({ status: "Applied" });
+      if (state.job === j && j.status === "Applied") toast("Applied today. Sift reminds you to follow up in 10 days.", { action: "Other day", onAction: () => askAppliedOn(j), ms: 6000 });
+    }
     if (act === "nudge") logEvent("Email sent", "Follow up", "Logged. Next reminder in a week.");
     if (act === "replied") { await logEvent("Reply", "", "Nice. Noted their reply."); }
     if (act === "interview") { celebrate(b, 14); patchJob({ status: "Interview" }, "Interview! Good luck."); }

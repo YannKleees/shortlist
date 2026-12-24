@@ -361,3 +361,14 @@ def test_linkedin_title_with_at_and_a_dash():
     html = '<html><head><meta property="og:title" content="Data Scientist at VML — Luxembourg, Luxembourg | LinkedIn Jobs"></head><body>x</body></html>'
     p = ingest.parse_posting(html, "https://www.linkedin.com/jobs/view/1234567/")
     assert (p["company"], p["role"], p["location"]) == ("VML", "Data Scientist", "Luxembourg, Luxembourg")
+
+
+def test_correcting_the_day_you_applied_moves_the_calendar_and_the_reminder(client):
+    jid = client.post("/api/jobs/add", json={"text": "Data Analyst at Northwind, Luxembourg. Python and SQL. " * 8}).json()["results"][0]["job"]["id"]
+    client.patch(f"/api/jobs/{jid}", json={"status": "Applied", "appliedOn": "2026-10-10"})
+    j = client.patch(f"/api/jobs/{jid}", json={"appliedOn": "2026-10-01"}).json()
+    assert j["followUp"] == "2026-10-11"
+    days = [e["date"] for e in client.get("/api/calendar").json()["entries"] if e["jobId"] == jid and e["kind"] == "applied"]
+    assert days == ["2026-10-01"]
+    client.patch(f"/api/jobs/{jid}", json={"followUp": "2026-10-30"})
+    assert client.patch(f"/api/jobs/{jid}", json={"appliedOn": "2026-10-02"}).json()["followUp"] == "2026-10-30", "a reminder you chose stays"

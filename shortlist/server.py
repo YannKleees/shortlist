@@ -825,6 +825,12 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
             fields["applied_on"] = fields.get("applied_on") or job["applied_on"] or date.today().isoformat()
             default_follow_up = (date.fromisoformat(fields["applied_on"]) + timedelta(days=FOLLOW_UP_DAYS)).isoformat()
             fields["follow_up"] = fields.get("follow_up") or job["follow_up"] or default_follow_up
+        old, new = job["applied_on"], fields.get("applied_on")
+        if old and new and new != old:
+            # You corrected the day you applied: the entry on the timeline and the reminder counted from it move along.
+            db.move_applied(con, jid, old, new)
+            if "follow_up" not in fields and job["follow_up"] == (date.fromisoformat(old) + timedelta(days=FOLLOW_UP_DAYS)).isoformat():
+                fields["follow_up"] = (date.fromisoformat(new) + timedelta(days=FOLLOW_UP_DAYS)).isoformat()
         updated = db.update_job(con, jid, fields)
         if fields.get("level") and fields["level"] not in LEVELS:
             raise HTTPException(422, "Unknown level.")

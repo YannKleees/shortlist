@@ -1,6 +1,6 @@
 import json
 import sqlite3
-from datetime import date
+from datetime import date, timedelta
 from types import SimpleNamespace
 
 import requests
@@ -364,7 +364,9 @@ def test_hours_are_read_only_when_the_posting_is_clear():
 
 
 def test_find_jobs_look_at_one_save_it_skip_another(tmp_path):
-    search_page = card(111, "Data Scientist", "Northwind") + card(222, "Senior Data Analyst", "Contoso") + card(333, "Data Analyst", "Fabrikam")
+    day = (date.today() - timedelta(days=5)).isoformat()  # an old posting would not count as new
+    search_page = (card(111, "Data Scientist", "Northwind", day=day) + card(222, "Senior Data Analyst", "Contoso", day=day)
+                   + card(333, "Data Analyst", "Fabrikam", day=day))
     job_page = f"""<div class="topcard__org-name-link">Northwind</div><h1 class="top-card-layout__title">Data Scientist</h1>
         <span class="topcard__flavor--bullet">Luxembourg</span><div class="show-more-less-html__markup">{POSTING.replace(chr(10), "<br>")}</div>"""
     fetch = lambda url: search_page if "seeMoreJobPostings" in url else job_page
@@ -424,7 +426,6 @@ def test_find_jobs_look_at_one_save_it_skip_another(tmp_path):
     good = a.state.find(every_hours=0, pause=0)
     assert [f["id"] for f in good] == ["eu-e9"] and sent == [], "no notification per search"
     assert a.state.find(every_hours=0, pause=0) == []
-    from datetime import date
     parts = a.state.daily(date.today().isoformat())
     assert parts[-1].startswith("1 new job that fits you: Data Scientist at Wingtip") and sent[-1][2] == "/#/find" and len(sent) == 1
 
