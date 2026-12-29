@@ -16,7 +16,7 @@ class Pusher:
         self.con, self.subject = con, subject
         self._send = send  # a stand in for pywebpush.webpush in tests
         self._vapid = None
-        self.sent = []
+        self.sent, self.failed = [], []
 
     def vapid(self):
         # One key pair per installation, made on first use and kept in the database.
@@ -71,6 +71,7 @@ class Pusher:
                 send(info, data=payload, vapid_private_key=self.vapid()[0], vapid_claims={"sub": sub}, ttl=24 * 3600, timeout=10)
                 self.sent.append((t["user_id"], payload))
             except Exception as e:
+                self.failed.append(f"{type(e).__name__}: {str(e)[:200]}")
                 status = getattr(getattr(e, "response", None), "status_code", None)
                 if status in (404, 410):  # the phone unsubscribed or the app was removed
                     db.drop_push(self.con, t["endpoint"])

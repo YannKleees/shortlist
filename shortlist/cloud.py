@@ -114,6 +114,10 @@ def run(folder, secret=None, pause=1.0, **app_args):
         told = _tell(app.state.pusher, good)
         for name, r in json.loads(db.get_setting(con, "finds_sources") or "{}").items():
             print(f"{name}: {r['found'] if r['ok'] else 'no answer'}")
+        if not secret.get("push"):
+            print("No phone is registered: turn on Notifications in Sift on your phone")
+        for why in dict.fromkeys(app.state.pusher.failed):
+            print(f"Notification not sent: {why.replace(chr(10), ' ')}")
         print(f"{len(new)} new, {len(good)} fit, {len(told)} sent to your phone")
         since = (datetime.now(UTC) - timedelta(days=KEEP_DAYS)).isoformat()
         items = [f for f in items if f["found_at"] > since] + [
