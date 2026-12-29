@@ -262,7 +262,14 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
             return JSONResponse({"detail": "Please sign in."}, status_code=401)
         if user["role"] != "owner" and not _match(HELPER + (MAIL_READER if user.get("sees_mail") else []), method, path):
             return JSONResponse({"detail": "Only the account owner can do this."}, status_code=403)
-        return await call_next(request)
+        # A phone that was offline sends a change again when it never heard the answer: each one counts once.
+        op = request.headers.get("x-sift-op", "")[:64]
+        if op and op in _json(setting("ops_done"), []):
+            return JSONResponse({"repeated": True})
+        response = await call_next(request)
+        if op and response.status_code < 400:
+            db.set_setting(con, "ops_done", json.dumps((_json(setting("ops_done"), []) + [op])[-500:]))
+        return response
 
     @app.get("/api/health")
     def health():

@@ -29,3 +29,6 @@ node_modules/
 .DS_Store
 shortlist.log
 demo.db*
+
+# Your job list as CSV files
+my-jobs/

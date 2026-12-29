@@ -30,9 +30,15 @@ def main(argv=None):
                     help="minutes between mail checks while the app runs, 0 to only check by hand")
     ap.add_argument("--no-find", action="store_true", help="do not search the job sites by itself while the app runs")
     ap.add_argument("--sign-in-link", metavar="NAME", help="print a one time sign in link for this person, for example if you forgot your password")
+    ap.add_argument("--export-csv", metavar="FOLDER", help="write the jobs, timeline, people and finds as CSV files and stop")
+    ap.add_argument("--reset-jobs", action="store_true", help="with --export-csv: then empty the job list, after a full copy of the database")
     args = ap.parse_args(argv)
     if args.sign_in_link:
         return print_sign_in_link(args)
+    if args.reset_jobs and not args.export_csv:
+        ap.error("--reset-jobs needs --export-csv FOLDER, so nothing is lost")
+    if args.export_csv:
+        return csv_and_reset(args)
 
     import uvicorn
 
@@ -53,6 +59,19 @@ def main(argv=None):
         webbrowser.open(url)
     # Behind a host such as Fly.io or a Tailscale/Cloudflare tunnel, trust its https headers so cookies are marked secure.
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning", proxy_headers=True, forwarded_allow_ips="*")
+
+
+def csv_and_reset(args):
+    from . import reset
+    if not os.path.exists(args.db):
+        print(f"No database at {os.path.abspath(args.db)}")
+        return 1
+    counts = reset.export_csv(args.db, args.export_csv)
+    print(f"CSV files in {os.path.abspath(args.export_csv)}: " + ", ".join(f"{n} {k}" for k, n in counts.items()))
+    if args.reset_jobs:
+        copy = reset.reset_jobs(args.db)
+        print(f"The job list is empty. Full copy from before: {os.path.abspath(copy)}")
+    return 0
 
 
 def print_sign_in_link(args):

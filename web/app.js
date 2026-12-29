@@ -1,6 +1,7 @@
 // Sift: one page app. Routes live in the hash: #/, #/find, #/calendar, #/mail (both reached from Jobs), #/me/<part>, #/settings/<part>, #/job/<id>,
 // #/job/<id>/letter, #/join/<token>.
 import { STATUSES, RELATIONS, GROUPS, WORK_SETUPS, sortJobs, sortApplied, appliedMonth, isFollowUpDue, todayISO, addDays, searchJobs, nextAction, payPerYear, parseSearch } from "./logic.js";
+import { Offline, canWait } from "./offline.js";
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -54,14 +55,60 @@ const ownerName = () => state.status?.firstName || "them";
 // Talking to the server
 
 async function api(path, opts = {}) {
-  const init = { ...opts, headers: { ...(opts.headers || {}) } };
+  const init = { ...opts, headers: { ...(opts.headers || {}) } }, method = opts.method || "GET";
   if (opts.json !== undefined) { init.body = JSON.stringify(opts.json); init.headers["Content-Type"] = "application/json"; }
-  let r;
-  try { r = await fetch(path, init); } catch { throw new Error("No connection. Check your internet and try again."); }
-  const data = await r.json().catch(() => ({}));
+  const { r, data } = method === "GET" ? await offline.get(path, init)
+    : canWait(method, path) ? await offline.change(path, method, opts.json)
+    : await offline.reach(path, init, 300000);  // a letter or a search takes its time
   if (r.status === 401 && !path.startsWith("/api/auth/")) { state.user = null; route(); }
   if (!r.ok) throw Object.assign(new Error(typeof data.detail === "string" ? data.detail : `Something went wrong (${r.status}).`), { status: r.status });
   return data;
+}
+
+// Without the laptop: a line at the top says so, and your changes go out when it is back
+
+const offline = new Offline((what, info) => {
+  paintSync();
+  if (what === "sent") {
+    if (info.sent) toast(`Synced ${plural(info.sent, "change")} with your laptop`);
+    if (info.refused.length) toast(`${plural(info.refused.length, "change")} could not be saved: ${info.refused[0]}`, { ms: 7000 });
+  }
+  if (what === "back" || what === "sent") setTimeout(refresh, 0);
+});
+
+function paintSync() {
+  const el = $("#sync"), n = offline.waiting.length;
+  el.hidden = !state.user || !(offline.away || n);
+  const at = offline.copyAt && new Date(offline.copyAt).toLocaleString("en-GB", { weekday: "short", hour: "2-digit", minute: "2-digit" });
+  el.textContent = [offline.away ? `Laptop is offline.${at ? ` Your copy from ${at}.` : ""}` : "", n ? `${plural(n, "change")} waiting to sync.` : ""].filter(Boolean).join(" ");
+}
+
+async function refresh() {
+  if (!state.user) return;
+  await offline.send();
+  if (offline.away) return;
+  await Promise.all([loadStatus(), loadJobs(), loadInbox()]).catch(() => {});
+  const r = parseRoute();
+  if (r.name === "job" && !r.sub && state.job) reloadJob().catch(() => {});
+}
+
+// While the laptop is away, look for it now and then.
+setInterval(() => {
+  if (document.hidden || !state.user || !(offline.away || offline.waiting.length)) return;
+  if (offline.waiting.length) offline.send(); else offline.reach("/api/health", {}, 5000).catch(() => {});
+}, 15000);
+
+// The rest of what you may want to look at without the laptop. On the laptop itself Sift is always there.
+let keeping = false;
+async function keepForLater() {
+  if (keeping || offline.away || ["127.0.0.1", "localhost"].includes(location.hostname)) return;
+  keeping = true;
+  try {
+    if (isOwner()) for (const p of ["/api/finds", "/api/calendar"]) await offline.get(p, {});
+    await offline.keepJobs(sortJobs(state.jobs));
+    navigator.storage?.persist?.();
+  } catch { /* next time */ }
+  keeping = false;
 }
 
 // Toasts, sheets, menus
@@ -889,6 +936,7 @@ function openPlan(jobId = "") {
 async function loadJobs() {
   state.jobs = await api("/api/jobs");
   state.loaded = true;
+  setTimeout(keepForLater, 1500);
   if (parseRoute().name === "jobs" && $("#list")) {
     const counts = Object.fromEntries(Object.keys(GROUPS).map(g => [g, state.jobs.filter(j => GROUPS[g].includes(j.status)).length]));
     $$("[data-group]").forEach(b => { $(".count", b).textContent = counts[b.dataset.group]; });
@@ -911,6 +959,7 @@ async function renderFind() {
   if (!onFind()) return;
   paintFind();
   const stale = !state.finds.at || Date.now() - new Date(state.finds.at) > 12 * 3600e3;
+  if (offline.away) return;
   if (state.finds.ready && stale) searchFinds(); else readAhead();
 }
 
@@ -1349,6 +1398,7 @@ async function onFindClick(e) {
     try {
       const job = await api(`/api/finds/${encodeURIComponent(id)}/save`, { method: "POST" });
       drop(); loadJobs();
+      if (job.waiting) return toast("Saved on this phone. It joins your jobs when the laptop is back.", { ms: 5000 });
       toast(`Saved. Fit ${job.score}.`, { action: "Open", onAction: () => go(`#/job/${encodeURIComponent(job.id)}`) });
     } catch (ex) { toast(ex.message); b.disabled = false; b.classList.remove("busy"); }
     return;
@@ -1533,8 +1583,13 @@ async function submitAdd(f) {
   if (!text) { err.textContent = "Paste a link or the job text first."; return; }
   btn.disabled = true; btn.classList.add("busy");
   try {
-    const { results } = await api("/api/jobs/add", { method: "POST", json: { text, note: f.note?.value || "" } });
+    const { results, waiting } = await api("/api/jobs/add", { method: "POST", json: { text, note: f.note?.value || "" } });
     f.text.value = "";
+    if (waiting) {
+      $("#add-results").innerHTML = `<p class="muted">Kept on this phone. Sift reads it when the laptop is back.</p>`;
+      btn.disabled = false; btn.classList.remove("busy");
+      return;
+    }
     const label = { added: ["Added", "top"], exists: ["Already saved", ""], improved: ["Updated", "good"] };
     $("#add-results").innerHTML = `<p class="label" style="margin-bottom:4px">${results.length > 1 ? plural(results.length, "job") : "Done"}</p>` + results.map(({ job, outcome }) =>
       `<a class="result" href="#/job/${encodeURIComponent(job.id)}" style="--i:${results.indexOf(results.find(r => r.job === job))}">${scoreBadge(job)}
@@ -2491,7 +2546,10 @@ function bindYou() {
   root.addEventListener("click", async e => {
     const b = e.target.closest("button");
     if (!b) return;
-    if (b.matches("[data-logout]")) { await api("/api/auth/logout", { method: "POST" }).catch(() => {}); state.user = null; state.jobs = []; state.loaded = false; go("#/"); }
+    if (b.matches("[data-logout]")) {
+      await offline.send();
+      if (offline.waiting.length) return toast("Some changes still wait for your laptop. Sign out after they are synced.", { ms: 5000 });
+      await api("/api/auth/logout", { method: "POST" }).catch(() => {}); await offline.forget(); state.user = null; state.jobs = []; state.loaded = false; go("#/"); }
     if (b.matches("[data-relink]")) {
       const li = b.closest("[data-uid]"), name = $("b", li).textContent;
       try { const { token } = await api(`/api/people/${li.dataset.uid}/link`, { method: "POST" }); shareLinkSheet(name, token, true); } catch (ex) { toast(ex.message); }
@@ -2657,7 +2715,11 @@ async function renderJoin(token, auto = false) {
 }
 
 async function signedIn(user) {
+  if (store.get("sift-user") !== String(user.id)) await offline.forget();
+  store.set("sift-user", String(user.id));
   state.user = user; state.loaded = false; state.painted = false;
+  offline.send();
+  api("/api/auth/state").catch(() => {});  // kept, so Sift knows you when it opens without the laptop
   await loadStatus().catch(() => {});
   if (location.hash.startsWith("#/join")) history.replaceState(null, "", "#/");
   route();
@@ -2678,6 +2740,9 @@ async function start() {
     state.user = s.user; state.needsSetup = s.needsSetup;
   } catch { gate(`${brandBig}<p class="muted">Sift is not reachable. Check your connection and reload.</p>`); return; }
   if (!state.user) return route();
+  store.set("sift-user", String(state.user.id));
+  paintSync();
+  offline.send();
   const status = loadStatus().catch(() => {});
   await route();
   loadJobs().catch(ex => toast(ex.message));
@@ -2694,6 +2759,7 @@ async function start() {
 // Jobs that arrive by mail or from helpers show up when you come back to the app.
 document.addEventListener("visibilitychange", () => {
   if (document.hidden || !state.user) return;
+  offline.send();
   loadJobs().catch(() => {});
   loadInbox().then(() => { if (parseRoute().name === "jobs") renderList(); }).catch(() => {});
   if (parseRoute().name === "job" && !parseRoute().sub && state.job) reloadJob().catch(() => {});

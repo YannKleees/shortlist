@@ -14,6 +14,7 @@ Your family gets their own account. They find a job, tap Paste, and it is in you
 1. **Add a job in one tap.** One box takes a link, a whole list of links (for example an answer from Claude or a message from a friend), or the job description itself. The Paste button reads what you copied. From the iPhone share sheet it works through a small Shortcut, and on Android Sift is in the share menu once installed.
 2. **Never the same job twice.** Links are reduced to the real posting, and a job with the same company and role is recognised. If the job is already there, nothing is added; if the new copy says more (for example the full text of a posting that was blocked before), the saved job gets better instead.
 3. **Finds jobs for you.** Say which job titles you want, at which level and where. Sift asks fourteen job sites at once (LinkedIn, jobs.lu, ICTjob.lu, Jobfinder.lu, eFinancialCareers, Amazon's job site, Talent.com, XING, HelloWork, All Eyes On Me, Silicon Luxembourg, Workable, StepStone and EURES, the European portal that carries the vacancies of the national employment agencies). It also searches the other names your kind of job goes by ("AI Engineer" when you asked for "Machine Learning Engineer", "Analyste de données" for "Data Analyst"), and if you look for internships or junior roles it searches by subject ("data internship", "stage data"), because those jobs are often named after a team. If you search in Luxembourg you can switch on the towns just across the border (Trier, Saarbrücken, Metz, Arlon). It keeps each job once however many sites carry it, reads the best ones and lists what it found, best fit first, with the site each one came from. While the app runs it also searches by itself every six hours between 8 and 22, and your phone gets a notification when a new job fits. Open one to see what the job is, then save it or skip it; a skipped job never comes back.
+   **Works while the laptop is off.** On the phone, Sift keeps a copy of your jobs. Whatever you change without the laptop (a status, a note, a job to add, a find to save or skip) waits on the phone and is sent when the laptop is back. Searching, letters and mail need the laptop.
 4. **What the job actually is.** Each job shows what you would do, taken from the posting itself, and what kind of work fills the day (modelling, reporting, data engineering, software, client work), so a "Data Scientist" who mostly builds dashboards is plain to see. Next to it: the years of experience and the degree it asks for, against your own.
 5. **Where it is.** A map shows every job as a pin, next to the list. Each job shows the way from your home and how long it takes by car, by bike and on foot, with a link to bus and train times.
 6. **Why it fits.** A score from 0 to 100 with one line per reason and its points, then the skills the posting asks for that your CV or your GitHub projects show, the ones you would still need, and the projects worth mentioning.
@@ -48,6 +49,8 @@ cd shortlist
 The first run creates a virtual environment and installs everything. The app opens at http://127.0.0.1:8000 and asks for your name and a password: that is the owner account. Then upload your CV under Profile and add your first job.
 
 **An icon in your taskbar.** Run `.venv\Scripts\python -m shortlist.launch --shortcut` once. It puts Sift in the Start menu and on the Desktop; right click it in Start and choose **Pin to taskbar**. One click then starts Sift quietly in the background (no black window) and opens it in its own app window. It keeps checking your mail after you close the window.
+
+To start with an empty list, close Sift and run `python -m shortlist --export-csv my-jobs --reset-jobs`. It writes your jobs as CSV files and copies the whole database first; your account, CV and settings stay.
 
 Forgot your password? `python -m shortlist --sign-in-link Yann` prints a one time sign in link.
 
@@ -185,6 +188,7 @@ shortlist/
   push.py         Web Push notifications
   mail.py         read only Gmail: shared jobs, applications, replies
   launch.py       the taskbar icon: starts the server quietly and opens the app window
+  reset.py        the job list as CSV files, and starting again with an empty one
   geo.py          OpenStreetMap places, distances and routes
 web/              the app: one page, plain JavaScript and CSS, a service worker for notifications
 docs/             the older mail based helper page (still works)

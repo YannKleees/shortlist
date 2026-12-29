@@ -372,3 +372,34 @@ def test_correcting_the_day_you_applied_moves_the_calendar_and_the_reminder(clie
     assert days == ["2026-10-01"]
     client.patch(f"/api/jobs/{jid}", json={"followUp": "2026-10-30"})
     assert client.patch(f"/api/jobs/{jid}", json={"appliedOn": "2026-10-02"}).json()["followUp"] == "2026-10-30", "a reminder you chose stays"
+
+
+def test_reset_keeps_a_copy_your_account_and_your_settings(tmp_path):
+    import csv
+
+    from shortlist.__main__ import main
+    path = tmp_path / "a.db"
+    c = signed_in(create_app(path, env={}))
+    c.put("/api/settings", json={"home": "Junglinster"})
+    jid = c.post("/api/jobs", json={"company": "Société Générale", "role": "Data Scientist"}).json()["id"]
+    c.post(f"/api/jobs/{jid}/events", json={"kind": "Call", "text": "HR", "date": "2026-12-28"})
+    assert main(["--db", str(path), "--export-csv", str(tmp_path / "csv"), "--reset-jobs"]) == 0
+    rows = list(csv.DictReader(open(tmp_path / "csv" / "jobs.csv", encoding="utf-8-sig")))
+    assert [r["company"] for r in rows] == ["Société Générale"] and "Call" in (tmp_path / "csv" / "timeline.csv").read_text(encoding="utf-8-sig")
+    assert c.get("/api/jobs").json() == [] and c.get("/api/finds").json()["items"] == []
+    assert c.get("/api/auth/state").json()["user"]["name"] == "Yann", "still signed in"
+    copy = next(tmp_path.glob("a-before-reset-*.db"))
+    assert sqlite3.connect(copy).execute("SELECT COUNT(*) FROM jobs").fetchone() == (1,)
+
+
+def test_a_change_sent_twice_counts_once(tmp_path):
+    # A phone that lost the answer sends its change again when the connection is back.
+    c = signed_in(create_app(tmp_path / "a.db", env={}))
+    jid = c.post("/api/jobs", json={"company": "Acme", "role": "Data Scientist"}).json()["id"]
+    line = {"kind": "Call", "text": "HR called", "date": "2026-12-28"}
+    for _ in range(2):
+        assert c.post(f"/api/jobs/{jid}/events", json=line, headers={"X-Sift-Op": "op-1"}).status_code == 200
+    calls = [e for e in c.get(f"/api/jobs/{jid}").json()["events"] if e["kind"] == "Call"]
+    assert len(calls) == 1 and calls[0]["date"] == "2026-12-28"
+    assert c.post(f"/api/jobs/{jid}/notes", json={"text": ""}, headers={"X-Sift-Op": "op-2"}).status_code == 422
+    assert c.post(f"/api/jobs/{jid}/notes", json={"text": "hi"}, headers={"X-Sift-Op": "op-2"}).json().get("id"), "a refused change is not marked as done"

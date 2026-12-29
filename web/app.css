@@ -1180,3 +1180,7 @@ textarea.field.field-short { min-height: 64px; font: 400 13.5px/1.5 var(--mono);
   .ap-names > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ap-count { display: none; }
 }
+
+/* The laptop is offline, or changes wait for it */
+.sync { position: sticky; top: 0; z-index: 30; margin: 0; padding: calc(8px + env(safe-area-inset-top)) 16px 8px; background: var(--ink); color: var(--on-ink); font-size: 13px; text-align: center; }
+.sync[hidden] { display: none; }
