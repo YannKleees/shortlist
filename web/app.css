@@ -1195,8 +1195,7 @@ textarea.field.field-short { min-height: 64px; font: 400 13.5px/1.5 var(--mono);
 }
 
 /* Find on a phone: one job at a time. The card fills the screen between the head and the buttons, and scrolls inside. */
-main:has(.deck) { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 12px; overflow: hidden; padding-top: 8px;
-  height: calc(100dvh - var(--safe-top) - var(--notch) - var(--tabbar) - var(--safe-bottom) - var(--sync-h, 0px)); }
+main:has(.deck) { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 12px; overflow: hidden; padding-top: 8px; }
 .app:has(.deck) { padding-bottom: 0; min-height: 0; }
 .deck-head { display: flex; align-items: center; gap: 8px; }
 .deck-head h1 { font: 700 26px/1.1 var(--display); letter-spacing: -0.03em; }
@@ -1235,3 +1234,31 @@ main:has(.deck) { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; g
 /* A message on the cards sits above them, clear of the buttons. One that has faded out lets taps through. */
 .toast:not(:popover-open) { pointer-events: none; }
 body:has(.deck) .toast { inset: calc(var(--safe-top) + var(--notch) + var(--sync-h, 0px) + 4px) auto auto 50%; }
+
+/* On a phone the app is a fixed frame: the dock is the last row and only the screen above it scrolls. So the dock cannot
+   move, whatever you scroll, and nothing can push the page sideways. There is no black bar at the top either: every
+   screen has its own title, and what the app is doing shows as a small line there when there is something to say. */
+@media screen and (max-width: 759px) {
+  :root { --notch: 0px; }
+  html { height: 100%; overflow: hidden; overscroll-behavior: none; touch-action: manipulation; }
+  html:has(.me-sec) { scroll-snap-type: none; }
+  body { position: fixed; inset: 0; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+  .app { flex: 1; min-height: 0; width: 100%; display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); padding: 0; overflow: hidden; }
+  .app:has(> .gate) { display: block; overflow-y: auto; }
+  .gate { min-height: 100%; }
+  .app > .topbar { position: static; height: var(--safe-top); }
+  body:has(.sync:not([hidden])) .app > .topbar { height: 0; }
+  .topbar .wrap { position: static; height: 0; padding: 0; background: none; }
+  .topbar .wrap::before, .topbar .wrap::after, .topbar .brand, .topbar .notch-icon { display: none; }
+  .notch-live, .notch-live[hidden] { position: fixed; top: calc(var(--safe-top) + 4px); z-index: 40; }
+  main.screen { min-height: 0; overflow: hidden auto; overscroll-behavior-y: contain; padding-top: 6px; padding-bottom: 28px; }
+  main.screen:has(.deck) { overflow: hidden; padding-bottom: 0; }
+  main.screen:has(.me-sec) { scroll-snap-type: y proximity; scroll-padding-top: 6px; }
+  .me-sec { min-height: 0; padding-bottom: 44px; }
+  .tabbar { position: relative; inset: auto; }
+  .sk-head { top: 0; }
+  .sync { position: static; flex: none; }
+  /* An iPhone zooms in on a field with smaller text and stays zoomed: then the whole app sits off centre. */
+  input:not([type="checkbox"], [type="range"]), select, textarea, textarea.field.field-short, .inline { font-size: 16px; }
+  body:has(.deck) .toast { inset: calc(var(--safe-top) + 6px) auto auto 50%; }
+}

@@ -74,6 +74,10 @@ A server cannot run a local model, so online Sift writes letters with Claude. A 
 
 **Free searches while the laptop is off: GitHub Actions.** Make a **private** repository, clone it, and run `python -m shortlist --cloud path/to/clone` with the [GitHub CLI](https://cli.github.com) signed in. GitHub then searches three times a day and sends the jobs that fit to your phone; a tap opens the posting. Sift takes the finds in when the laptop is back, and never announces one twice. Your CV text, home and notification keys go into an encrypted secret of that repository, and the jobs you know into a file in it. How it works is in `shortlist/cloud.py`.
 
+### A Sift for somebody else
+
+A helper sees your jobs. Somebody who looks for a job of their own gets their own Sift on the same computer: `python -m shortlist --new-person Jill`. It has its own database, address, CV and settings, starts together with yours, and prints the one Tailscale command and the sign in link to send. Up to two more people, because Funnel opens three ports.
+
 ### On the iPhone
 
 1. Open your Sift address in Safari, tap Share, then **Add to Home Screen**. From then on it opens like an app.

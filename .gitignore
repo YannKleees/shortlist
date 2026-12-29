@@ -32,3 +32,4 @@ demo.db*
 
 # Your job list as CSV files
 my-jobs/
+people.json

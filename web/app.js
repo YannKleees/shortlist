@@ -260,7 +260,7 @@ function shell() {
       ${tab("jobs", "#/", "Jobs", "jobs")}
       ${owner ? tab("find", "#/find", "Find", "find") : ""}
       <button class="tab-add" type="button" data-add aria-label="Add a job">${icon("plus")}</button>
-      ${owner ? tab("me", "#/me", "Profile", "me") : ""}
+      ${owner ? tab("me", "#/me", "Profile", "me") : tab("you", "#/settings", "Settings", "gear")}
     </nav>`;
 }
 
@@ -2606,7 +2606,10 @@ function profileBody(st) {
     <fieldset class="checks-row"><legend>Level</legend>${LEVEL_NAMES.map(([k, l]) =>
       `<label class="check"><input type="checkbox" name="levels" value="${k}" ${p.levels?.includes(k) ? "checked" : ""}><span>${l}</span></label>`).join("")}</fieldset>
     <div class="grid-2">
-      <label class="field-label">Where to look<input class="field" name="where" value="${esc((p.where || []).join(", "))}" placeholder="Luxembourg"></label>
+      <label class="field-label">Where to look<input class="field" name="where" value="${esc(p.where?.[0] || "")}" placeholder="Luxembourg"></label>
+      <label class="field-label">Second place, if you like<input class="field" name="where" value="${esc(p.where?.[1] || "")}" placeholder="Utrecht"></label>
+    </div>
+    <div class="grid-2">
       <label class="field-label">Work setup<select class="field" name="setup">${[["", "No preference"], ["Hybrid", "Hybrid"], ["Remote", "Remote"], ["On site", "On site"]].map(([v, l]) =>
         `<option value="${v}" ${(p.setup || "") === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
     </div>
@@ -2733,7 +2736,7 @@ function bindYou() {
       b.disabled = true;
       try {
         state.status = await api("/api/settings", { method: "PUT", json: { home: fd.get("home"), languages: fd.get("languages"),
-          profile: { roles: fd.get("roles"), levels: fd.getAll("levels"), where: fd.get("where"), border: fd.has("border"), setup: fd.get("setup"), years: fd.get("years"), companies: fd.get("companies") } } });
+          profile: { roles: fd.get("roles"), levels: fd.getAll("levels"), where: fd.getAll("where").map(w => w.replace(/,.*/, "").trim()).filter(Boolean), border: fd.has("border"), setup: fd.get("setup"), years: fd.get("years"), companies: fd.get("companies") } } });
         const typed = String(fd.get("companies") || "").split(/[\s,]+/).filter(Boolean).length, left = typed - (state.status.profile?.companies?.length || 0);
         toast(left > 0 ? `Saved. ${plural(left, "career page")} could not be read and ${left === 1 ? "was" : "were"} left out.` : "Saved. Every score is updated.", { action: "Find jobs", onAction: () => go("#/find") });
         loadJobs();

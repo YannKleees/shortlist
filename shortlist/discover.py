@@ -126,7 +126,7 @@ class Seen:
 def relevant(title, profile):
     """Is this title one of the jobs the profile asks for? Used for the sites whose own search matches any one word."""
     w, t = wanted(profile), (title or "").lower()
-    if _NOT_DATA.search(t):
+    if w["domains"] and _NOT_DATA.search(t):  # only when it is a data job you want: somebody else may look for exactly these
         return False
     field = _first(DOMAIN_RULES, t)
     if field in w["domains"] and (field != "analytics" or _DATA_WORD.search(t)):

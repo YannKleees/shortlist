@@ -33,9 +33,13 @@ def main(argv=None):
     ap.add_argument("--export-csv", metavar="FOLDER", help="write the jobs, timeline, people and finds as CSV files and stop")
     ap.add_argument("--reset-jobs", action="store_true", help="with --export-csv: then empty the job list, after a full copy of the database")
     ap.add_argument("--cloud", metavar="FOLDER", help="search on GitHub too: connect to the clone of your private repository in FOLDER")
+    ap.add_argument("--new-person", metavar="NAME", help="give somebody an account of their own on this computer, with their own jobs, CV and settings")
     args = ap.parse_args(argv)
     if args.sign_in_link:
         return print_sign_in_link(args)
+    if args.new_person:
+        from . import people
+        return people.add(args.db, args.new_person, args.port)
     if args.cloud:
         from . import cloud
         return cloud.connect(args.db, args.cloud)
@@ -46,7 +50,7 @@ def main(argv=None):
 
     import uvicorn
 
-    from . import db
+    from . import db, people
     from .server import create_app
     url = f"http://{args.host}:{args.port}"
     print(f"{NAME} running at {url}  (database: {os.path.abspath(args.db)})")
@@ -59,6 +63,7 @@ def main(argv=None):
             print(f"Backup skipped: {e}")
     app = create_app(args.db)
     threading.Thread(target=watch, args=(app, args.mail_every, not args.no_find), daemon=True).start()
+    people.start(args.db, watch, args.mail_every, not args.no_find, args.host)
     if not args.no_browser:
         webbrowser.open(url)
     # Behind a host such as Fly.io or a Tailscale/Cloudflare tunnel, trust its https headers so cookies are marked secure.

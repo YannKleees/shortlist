@@ -157,6 +157,8 @@ def explain(r, spoken=None, profile=None):
     km, loc = _num(r.get("distance_km")), str(r.get("location") or "").lower()
     if setup == "Remote":
         pts, note = 10, "Remote, so distance does not matter."
+    elif isinstance(r.get("near_place"), str) and r["near_place"]:
+        pts, note = 10, f"In or near {r['near_place']}, where you also look."
     elif km is not None:
         pts = 10 if km <= 20 else 8 if km <= 40 else 5 if km <= 70 else 2 if km <= 150 else 0
         note = f"{int(km)} km from home." if km < 150 else f"Far from home: {int(km)} km."

@@ -1,0 +1,55 @@
+import json
+import re
+
+from conftest import signed_in
+from fastapi.testclient import TestClient
+
+from shortlist import discover, people
+from shortlist.__main__ import main
+from shortlist.server import create_app
+
+
+def test_somebody_else_gets_a_sift_of_their_own(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SHORTLIST_PUBLIC_URL", "https://laptop.example.ts.net")
+    path = tmp_path / "shortlist.db"
+    mine = signed_in(create_app(path, env={}))
+    mine.post("/api/jobs", json={"company": "Acme", "role": "Data Scientist"})
+    assert main(["--db", str(path), "--new-person", "Jill"]) == 0
+    said = capsys.readouterr().out
+    assert "--https=8443 8001" in said
+    token = re.search(r"https://laptop\.example\.ts\.net:8443/#/join/(\S+)", said)[1]
+    who = people.load(path)[0]
+    hers = TestClient(create_app(people.database(path, who), env={}, cookie="shortlist_session_jill"))
+    assert hers.get("/api/auth/state").json() == {"needsSetup": False, "user": None}, "no stranger can claim it"
+    assert hers.post("/api/auth/login", json={"name": "Jill", "password": ""}).status_code == 401
+    assert hers.post("/api/auth/join", json={"token": token}).json()["user"]["role"] == "owner"
+    assert hers.get("/api/jobs").json() == [] and "shortlist_session_jill" in hers.cookies and hers.get("/api/status").json()["home"] == ""
+    assert hers.put("/api/me", json={"password": "a long password"}).status_code == 200
+    assert main(["--db", str(path), "--new-person", "jill"]) == 0 and len(json.loads((tmp_path / "people.json").read_text())) == 1
+
+
+def test_a_job_in_the_second_place_is_not_far(tmp_path):
+    points = {"junglinster": (49.71, 6.25), "luxembourg": (49.61, 6.13), "utrecht": (52.09, 5.12), "berlin": (52.52, 13.40)}
+
+    class Reply:
+        def __init__(self, hit):
+            self.hit = hit
+
+        def json(self):
+            return [{"lat": self.hit[0], "lon": self.hit[1]}] if self.hit else []
+    a = create_app(tmp_path / "a.db", env={}, wiki_get=None, geo_get=lambda url, params=None, **kw: Reply(points.get(params["q"].split(",")[0].lower())))
+    c = signed_in(a)
+    c.put("/api/settings", json={"home": "Junglinster", "profile": {"roles": "Data Scientist", "where": ["Luxembourg", "Utrecht"]}})
+
+    def part(place):
+        job = c.post("/api/jobs", json={"company": place, "role": "Data Scientist", "location": place}).json()
+        return next(r for r in job["reasons"] if r["key"] == "distance")
+    assert part("Utrecht")["points"] == 10 and "Utrecht" in part("Utrecht")["note"]
+    assert part("Berlin")["points"] == 0
+    assert [s["place"] for s in discover._spots("linkedin", "any", ["Luxembourg", "Utrecht"])] == ["Luxembourg", "Utrecht"]
+
+
+def test_other_professions_are_not_filtered_as_no_data_job():
+    assert discover.relevant("Marketing Manager", {"roles": ["Marketing Manager"]})
+    assert not discover.relevant("Sales Manager", {"roles": ["Data Scientist"]})

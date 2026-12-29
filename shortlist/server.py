@@ -122,7 +122,7 @@ OPEN = ("To apply", "Applied", "Waiting", "Interview")
 
 def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.post, llm_get=requests.get, wiki_get=requests.get,
                geo_get=requests.get, imap_factory=imaplib.IMAP4_SSL, claude=None, push_send=None, env=None, github_get=requests.get,
-               post=None):
+               post=None, cookie=COOKIE):
     env = os.environ if env is None else env
     if post is None:  # a test that brings its own fetch must not reach the real job sites through the other door
 
@@ -168,6 +168,9 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
     def scored(job, cv=None):
         home, place = setting("home"), job.get("location") or ""
         km = places.distance_km(home, place) if home and place and job.get("work_setup") != "Remote" else None
+        if km is not None and km > 40:  # far from home, but maybe right where you also look
+            also = next((p for p in profile()["where"] if (d := places.distance_km(p, place)) is not None and d <= 30), "")
+            job = {**job, "near_place": also}
         return score_job(job, evidence() if cv is None else cv, distance_km=km, spoken=spoken(), profile=profile())
 
     def save_scored(job):
@@ -224,7 +227,7 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
         return request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
 
     def sign_in(request, response, uid):
-        response.set_cookie(COOKIE, db.new_session(con, uid), max_age=db.SESSION_DAYS * 86400, httponly=True,
+        response.set_cookie(cookie, db.new_session(con, uid), max_age=db.SESSION_DAYS * 86400, httponly=True,
                             samesite="lax", secure=secure(request), path="/")
 
     def caller(request):
@@ -255,7 +258,7 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
             origin = request.headers.get("origin")
             if origin and urlparse(origin).netloc != request.headers.get("host", ""):
                 return JSONResponse({"detail": "This request came from another site."}, status_code=403)
-        request.state.user = db.session_user(con, request.cookies.get(COOKIE))
+        request.state.user = db.session_user(con, request.cookies.get(cookie))
         if _match(PUBLIC, method, path):
             return await call_next(request)
         user = request.state.user
@@ -311,8 +314,8 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
 
     @app.post("/api/auth/logout")
     def logout(request: Request, response: Response):
-        db.end_session(con, request.cookies.get(COOKIE))
-        response.delete_cookie(COOKIE, path="/")
+        db.end_session(con, request.cookies.get(cookie))
+        response.delete_cookie(cookie, path="/")
         return {"ok": True}
 
     @app.get("/api/auth/invite/{token}")
