@@ -1078,8 +1078,8 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
             copies = fold_twins()
         return finds_api(added=len([i for i in added if i not in copies]), found=len(found))
 
-    def auto_find(every_hours=12, read=6, pause=1.0):
-        """Search without being asked, twice a day while the app runs, and tell the owner's phone when something fits.
+    def auto_find(every_hours=6, read=6, pause=1.0):
+        """Search without being asked, every six hours of the day while the app runs.
         Returns the new finds that fit, or None when it was not time yet."""
         p = profile()
         last = setting("finds_at")
@@ -1131,6 +1131,31 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
             find_lock.release()
 
     app.state.read_some = read_some
+
+    def untold():
+        """New finds that fit, were read in full since yesterday and were not on your phone yet, best first."""
+        since = (date.today() - timedelta(days=1)).isoformat()
+        told = _json(setting("finds_told"), [])
+        return [f for f in finds.new() if f["found_at"][:10] >= since and f["read"] and f["fit"] in ("Top pick", "Good") and f["id"] not in told]
+
+    def tell_finds():
+        """One notification for the new jobs that fit. Returns how many it named; what no phone got stays for the morning summary."""
+        fresh = untold()
+        if not fresh:
+            return 0
+        best = fresh[0]
+        name = f"{best['title']}{' at ' + best['company'] if best['company'] else ''}"
+        if len(fresh) == 1:
+            title, body = f"New job that fits: {best['score']} of 100", f"{name}{', ' + best['location'] if best['location'] else ''}"
+        else:
+            title, body = f"{len(fresh)} new jobs that fit", f"Best: {name} ({best['score']})"
+        if not pusher.notify(title, body, url="/#/find", role="owner", tag=f"find-{best['id']}", kind="find"):
+            return 0
+        told = _json(setting("finds_told"), []) + [f["id"] for f in fresh]
+        db.set_setting(con, "finds_told", json.dumps(told[-300:]))
+        return len(fresh)
+
+    app.state.tell_finds = tell_finds
 
     @app.post("/api/finds/{fid}/read")
     def read_find(fid: str):
@@ -1345,8 +1370,7 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
             parts.append(f"{len(due)} follow up{'s' if len(due) > 1 else ''} due ({', '.join(j['company'] for j in due[:3])})")
         if close:
             parts.append(f"{len(close)} deadline{'s' if len(close) > 1 else ''} in two days ({', '.join(j['company'] for j in close[:3])})")
-        since = (date.fromisoformat(today) - timedelta(days=1)).isoformat()
-        fresh = [f for f in finds.new() if f["found_at"][:10] >= since and f["read"] and f["fit"] in ("Top pick", "Good")]
+        fresh = untold()
         if fresh:  # finds.new() has the best first
             names = ", ".join(f"{f['title']}{' at ' + f['company'] if f['company'] else ''} ({f['score']})" for f in fresh[:3])
             parts.append(f"{len(fresh)} new job{'s' if len(fresh) > 1 else ''} that fit{'' if len(fresh) > 1 else 's'} you: {names}"[:200])

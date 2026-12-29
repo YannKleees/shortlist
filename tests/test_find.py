@@ -417,22 +417,34 @@ def test_find_jobs_look_at_one_save_it_skip_another(tmp_path):
     assert c.post("/api/finds/import", json={"items": [{"title": "No link"}]}).status_code == 422
     c.post("/api/finds/indeed-aa3/skip")
 
-    # Twice a day the app searches by itself. Your phone hears about the jobs that fit once, in the morning summary.
+    # The app searches by itself. A job that fits is on your phone once, or in the morning summary when no phone got it.
     sent = []
-    a.state.pusher.notify = lambda title, body, **kw: sent.append((title, body, kw.get("url")))
+    phones = [0]
+
+    def notify(title, body, **kw):
+        sent.append((title, body, kw.get("url"), kw.get("kind")))
+        return phones[0]
+    a.state.pusher.notify = notify
     assert a.state.find() is None, "it searched a moment ago"
     c.put("/api/settings", json={"profile": {"roles": "Data Scientist", "levels": ["junior"], "where": "Luxembourg", "years": "2"}})
     eures["jvs"].append({"id": "e9", "title": "Data Scientist", "description": POSTING, "employer": {"name": "Wingtip"}})
     good = a.state.find(every_hours=0, pause=0)
-    assert [f["id"] for f in good] == ["eu-e9"] and sent == [], "no notification per search"
+    assert [f["id"] for f in good] == ["eu-e9"]
     assert a.state.find(every_hours=0, pause=0) == []
     parts = a.state.daily(date.today().isoformat())
     assert parts[-1].startswith("1 new job that fits you: Data Scientist at Wingtip") and sent[-1][2] == "/#/find" and len(sent) == 1
+    assert a.state.tell_finds() == 0, "no phone took it, so it is not marked as told"
+    phones[0] = 1
+    assert a.state.tell_finds() == 1 and sent[-1][3] == "find" and sent[-1][1].startswith("Data Scientist at Wingtip")
+    n = len(sent)
+    assert a.state.tell_finds() == 0 and len(sent) == n, "the same job is told once"
+    assert not a.state.daily((date.today() + timedelta(days=1)).isoformat()), "and not again in the morning"
 
     # Feedback: a reason for skipping moves jobs like it down, a hidden company stays away, a wrong level can be corrected.
     eures["jvs"] += [{"id": "f1", "title": "Data Scientist", "description": POSTING, "employer": {"name": "Proseware"}},
                      {"id": "f2", "title": "Data Scientist", "description": POSTING.replace("forecasting", "pricing"), "employer": {"name": "Litware"}}]
     a.state.find(every_hours=0, pause=0)
+    assert a.state.tell_finds() == 2 and sent[-1][0] == "2 new jobs that fit", "found together, one notification"
     before = {f["id"]: f for f in c.get("/api/finds").json()["items"]}
     assert before["eu-f1"]["rank"] == before["eu-f1"]["score"] and before["eu-f1"]["moved"] == [] and before["eu-f1"]["level"] and "have" in before["eu-f1"]
     assert c.post("/api/finds/eu-e9/skip", json={}).json()["gone"] == []

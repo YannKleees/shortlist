@@ -11,6 +11,7 @@ primary_region = "ams"
 [env]
   SHORTLIST_DB = "/data/shortlist.db"
   SHORTLIST_BACKUPS = "/data/backups"
+  TZ = "Europe/Luxembourg"  # searches and notifications run from 8 to 22 in this time zone
 
 [mounts]
   source = "shortlist_data"

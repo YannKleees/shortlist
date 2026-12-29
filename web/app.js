@@ -1463,7 +1463,7 @@ const moved = c => c == null ? `<span class="tr-move none">–</span>` : Math.ab
 const list = names => names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] || "";
 
 function trendHtml(t) {
-  if (!t?.n) return `<p class="muted">Nothing to show yet. Sift searches by itself twice a day while it runs, and this fills up.</p>`;
+  if (!t?.n) return `<p class="muted">Nothing to show yet. Sift searches by itself every six hours while it runs, and this fills up.</p>`;
   const rough = t.weeks.slice(0, -4).some(w => w.early), by = k => (a, b) => (b[k] ?? -1) - (a[k] ?? -1);
   const up = t.skills.filter(s => s.change >= 8).sort(by("change")), down = t.skills.filter(s => s.change <= -8).sort((a, b) => a.change - b.change);
   const lack = up.filter(s => !s.have), field = [...t.fields].sort(by("now"))[0];

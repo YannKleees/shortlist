@@ -91,6 +91,7 @@ def watch(app, minutes, find=True):
                 if good:
                     print(f"Find: {len(good)} new jobs that fit")
                 app.state.read_some()
+                app.state.tell_finds()
         except Exception as e:
             print(f"Job search failed: {e}")
         time.sleep(max(minutes, 10) * 60)
