@@ -1,6 +1,6 @@
 // Sift: one page app. Routes live in the hash: #/, #/find, #/calendar, #/mail (both reached from Jobs), #/me/<part>, #/settings/<part>, #/job/<id>,
 // #/job/<id>/letter, #/join/<token>.
-import { STATUSES, RELATIONS, GROUPS, WORK_SETUPS, sortJobs, sortApplied, appliedMonth, isFollowUpDue, todayISO, addDays, searchJobs, nextAction, payPerYear, parseSearch } from "./logic.js";
+import { STATUSES, RELATIONS, GROUPS, WORK_SETUPS, sortJobs, sortApplied, appliedMonth, isFollowUpDue, todayISO, addDays, searchJobs, nextAction, payPerYear, parseSearch, deckOrder } from "./logic.js";
 import { Offline, canWait } from "./offline.js";
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -23,6 +23,7 @@ const ICONS = {
   train: '<rect x="6" y="4" width="12" height="12" rx="2.5"/><path d="M6 11h12M9.5 13.8h.01M14.5 13.8h.01M8.5 16 7 20M15.5 16l1.5 4"/>',
   jobs: '<path d="M4 7.5h16v11a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5z"/><path d="M9 7.5V6a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v1.5M4 12.5h16"/>',
   you: '<circle cx="12" cy="8.5" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-5 7-5s5.8 1.8 7 5"/>',
+  undo: '<path d="M9 7 4.5 11.5 9 16"/><path d="M5 11.5h9.5a5 5 0 0 1 0 10H11"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   back: '<path d="M15 5l-7 7 7 7"/>',
   chev: '<path d="M9 5l7 7-7 7"/>',
@@ -78,6 +79,7 @@ const offline = new Offline((what, info) => {
 
 function paintSync() {
   const el = $("#sync"), n = offline.waiting.length;
+  setTimeout(() => document.documentElement.style.setProperty("--sync-h", `${el.offsetHeight}px`), 0);  // the cards on Find make room for it
   el.hidden = !state.user || !(offline.away || n);
   const at = offline.copyAt && new Date(offline.copyAt).toLocaleString("en-GB", { weekday: "short", hour: "2-digit", minute: "2-digit" });
   el.textContent = [offline.away ? `Laptop is offline.${at ? ` Your copy from ${at}.` : ""}` : "", n ? `${plural(n, "change")} waiting to sync.` : ""].filter(Boolean).join(" ");
@@ -396,6 +398,9 @@ const ago = iso => {
 const byCar = j => state.travel?.[j.id] ? `${mins(state.travel[j.id])} by car` : "";
 const cardMeta = j => [place(j), byCar(j) || km(j), j.workSetup !== "Unknown" && j.workSetup, j.salary].filter(Boolean).map(esc).join(" · ");
 
+// On a phone a row also says what the job is: the first thing you would do.
+const aboutLine = j => { const t = j.facts?.tasks?.[0] || j.about; return t ? `<span class="about">${esc(t)}</span>` : ""; };
+
 function card(j, i) {
   const meta = cardMeta(j);
   const fresh = state.mails.some(m => !m.seen && m.jobId === j.id);
@@ -410,6 +415,7 @@ function card(j, i) {
       <span class="company" ${name("job-company")}>${esc(j.role || j.company || "Job")}</span>
       ${j.role ? `<span class="role">${esc(j.company || "Company unknown")}</span>` : ""}
       ${meta || who ? `<span class="meta">${meta}${who ? `${meta ? " · " : ""}from ${esc(who)}` : ""}</span>` : ""}
+      ${aboutLine(j)}
       ${act.text || applied ? `<span class="signals">${act.text ? `<span class="signal ${act.tone}">${esc(act.text)}</span>` : ""}${applied}</span>` : ""}
     </span>
     ${scoreBadge(j, "", name("job-score"))}
@@ -960,7 +966,7 @@ async function renderFind() {
   paintFind();
   const stale = !state.finds.at || Date.now() - new Date(state.finds.at) > 12 * 3600e3;
   if (offline.away) return;
-  if (state.finds.ready && stale) searchFinds(); else readAhead();
+  if (state.finds.ready && stale) searchFinds(); else if (onCards()) deckAhead(); else readAhead();
 }
 
 const findMeta = f => {
@@ -973,7 +979,7 @@ function findRow(f, i = 0) {
   return `<article class="find" data-fid="${esc(f.id)}" style="--i:${i}">
     <button class="find-head" type="button" aria-expanded="false">
       <span class="who"><span class="company">${esc(f.title)}</span><span class="role">${esc(f.company || "Company unknown")}</span>
-        <span class="meta">${findMeta(f)}</span></span>
+        <span class="meta">${findMeta(f)}</span>${aboutLine(f)}</span>
       ${scoreBadge(f)}
     </button>
     <div class="find-body" hidden></div>
@@ -1162,6 +1168,7 @@ async function filterChanged(words = false) {
   if (words) await matchWords().catch(ex => toast(ex.message));
   const list = $("#finds"), chips = $("#find-chips");
   if (list) { list.classList.add("quick"); list.innerHTML = findList(); }
+  if ($("#deck")) { state.deckTop = null; paintDeck(); }
   if (chips) chips.innerHTML = findChips();
 }
 
@@ -1203,13 +1210,14 @@ function openFilter() {
 
 function paintFind() {
   const d = state.finds;
+  if (d.ready && onCards()) return paintCards();
   const want = d.ready ? `${d.roles.join(", ")}${d.where.length ? ` in ${d.where.join(", ")}` : ""}` : "";
   frame("find", `
     <header class="screen-head"><h1 class="title-xl">Find</h1>
       <p class="${d.ready ? "small muted" : "muted"}">${d.ready ? `${esc(want)} · <a class="link" href="#/settings/profile">Change</a>` : "Say which jobs you want, and Sift looks for them and tells you how each one fits."}</p></header>
     ${d.ready ? `<div class="find-main">
         <div class="find-bar"><span class="small muted" id="find-note">${findNote()}</span>
-          <span class="find-tools"><button class="btn btn-secondary btn-sm" type="button" data-find-view>${icon(findOnMap() ? "jobs" : "map")}${findOnMap() ? "List" : "Map"}</button>
+          <span class="find-tools">${isPhone() ? `<button class="btn btn-secondary btn-sm" type="button" data-cards>Cards</button>` : ""}<button class="btn btn-secondary btn-sm" type="button" data-find-view>${icon(findOnMap() ? "jobs" : "map")}${findOnMap() ? "List" : "Map"}</button>
             <button class="btn btn-secondary btn-sm filter-open" type="button" data-filter-open>Filter<span class="num" ${findActive() ? "" : "hidden"}>${findActive()}</span></button>
             <button class="btn btn-secondary btn-sm" type="button" data-search>Search again</button></span></div>
         <form class="search find-q" role="search">${icon("search")}<input class="field" type="search" enterkeyhint="search" autocomplete="off"
@@ -1225,7 +1233,8 @@ function paintFind() {
   $("#find-chips")?.addEventListener("click", onFilterClick);
   $(".find-q")?.addEventListener("submit", onFindSearch);
   $("[data-filter-open]")?.addEventListener("click", openFilter);
-  $("[data-find-view]")?.addEventListener("click", () => { store.set("find-view", findOnMap() ? "" : "map"); state.findPlace = null; paintFind(); });
+  $("[data-cards]")?.addEventListener("click", () => { store.set("find-view", ""); paintFind(); deckAhead(); });
+  $("[data-find-view]")?.addEventListener("click", () => { store.set("find-view", findOnMap() ? "list" : "map"); state.findPlace = null; paintFind(); });
   $("#finds")?.addEventListener("click", e => { if (e.target.closest("[data-all-places]")) { state.findPlace = null; $("#finds").innerHTML = findList(); } });
   // The marks follow the list: whenever its rows change (a filter, a save, a skip), the map is drawn again.
   if ($("#finds") && findOnMap()) { new MutationObserver(drawFindMap).observe($("#finds"), { childList: true }); drawFindMap(); }
@@ -1239,6 +1248,7 @@ function paintFind() {
 
 const findNote = () => {
   const d = state.finds, n = d.items.length, shown = findShown().length;
+  if (onCards()) return `${deck().length} to look at`;
   return n ? `${shown < n ? `${shown} of ${plural(n, "job")}` : plural(n, "job")}${d.at ? ` · searched ${ago(d.at)}` : ""}` : d.at ? `Searched ${ago(d.at)}` : "";
 };
 // Where the last search looked: every site with how many jobs it gave, and the ones that did not answer.
@@ -1302,7 +1312,7 @@ async function searchFinds() {
   const b = $("[data-search]"), note = $("#find-note");
   if (!b || b.disabled) return;
   b.disabled = true; b.classList.add("busy");
-  if (note) note.textContent = "Searching LinkedIn, jobs.lu, EURES and eleven more job sites for your job titles. This takes a few minutes.";
+  if (note) note.textContent = onCards() ? "Searching 14 sites" : "Searching LinkedIn, jobs.lu, EURES and eleven more job sites for your job titles. This takes a few minutes.";
   setLive("Searching 14 sites");
   try {
     const d = await api("/api/finds/search", { method: "POST" }).finally(() => setLive());
@@ -1312,7 +1322,7 @@ async function searchFinds() {
     if (!onFind()) { if (d.added) toast(`${plural(d.added, "new job")} found`, { action: "Look", onAction: () => go("#/find") }); return; }
     paintFind();
     toast(d.added ? `${plural(d.added, "new job")} found` : "Nothing new since the last search");
-    readAhead();
+    if (onCards()) deckAhead(); else readAhead();
   } catch (ex) {
     toast(ex.message, { ms: 6000 });
     if (b.isConnected) { b.disabled = false; b.classList.remove("busy"); }
@@ -1342,6 +1352,217 @@ async function readFind(id) {
     $(".meta", row).innerHTML = findMeta(f);
   }
   return f;
+}
+
+// Find on a phone: one job at a time, as a card that says what the job is. Swipe right to save it, left to skip it;
+// the buttons below do the same. Nothing is final: Undo brings the last card back.
+
+const isPhone = () => matchMedia("(max-width: 759px) and (pointer: coarse)").matches;
+const onCards = () => isPhone() && !["list", "map"].includes(store.get("find-view"));
+const deck = () => deckOrder(findShown(), { top: state.deckTop, later: state.deckLater || [], weak: state.deckWeak, isWeak });
+matchMedia("(max-width: 759px) and (pointer: coarse)").addEventListener("change", () => { if (onFind() && state.finds) paintFind(); });
+
+function deckCard(f) {
+  const x = f.facts || {}, good = f.read ? f.have.slice(0, 6) : [], need = f.read ? f.need.slice(0, 5) : [];
+  const facts = [f.workSetup !== "Unknown" && f.workSetup, f.type && f.type !== "Job" && f.type, f.hours, f.salary, x.years ? `${plural(x.years, "year")} asked` : ""].filter(Boolean);
+  const bad = (f.reasons || []).filter(r => r.tone === "bad").slice(0, 2);
+  const rows = (f.reasons || []).filter(r => ["field", "level", "experience", "cv", "degree", "languages", "distance", "pay"].includes(r.key));
+  return `<div class="dcard-scroll" tabindex="0" role="group" aria-label="${esc(`${f.title}, ${f.company || "company unknown"}`)}">
+    <header class="dcard-head"><div><h2>${esc(f.title)}</h2><p>${esc(f.company || "Company unknown")}</p>
+      <p class="small muted">${[place(f), km(f), ago(f.posted)].filter(Boolean).map(esc).join(" · ")}</p></div>${scoreBadge(f)}</header>
+    ${facts.length ? `<ul class="dcard-facts">${facts.map(t => `<li>${esc(t)}</li>`).join("")}</ul>` : ""}
+    ${x.tasks?.length ? `<h3 class="label">What you would do</h3><ul class="tasks">${x.tasks.slice(0, 5).map(t => `<li>${esc(t)}</li>`).join("")}</ul>`
+      : f.about ? `<h3 class="label">How the posting begins</h3><p class="dcard-about">${esc(f.about)}</p>`
+      : f.read || f.failed || offline.away ? `<p class="muted">${f.read ? "The posting does not say what you would do." : "Sift could not read this posting, so the fit is a guess from the title."}</p>`
+      : `<div class="dcard-wait"><p class="small muted">Reading the posting</p><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>`}
+    ${bad.map(r => `<p class="dcard-bad"><b>${esc(r.label)}</b> ${esc(r.note)}</p>`).join("")}
+    ${good.length || need.length ? `<h3 class="label">Skills</h3><ul class="dcard-skills">${good.map(s => `<li>${icon("check")}${esc(s)}</li>`).join("")}${need.map(s => `<li class="need">${esc(s)}</li>`).join("")}</ul>
+      <p class="small muted">${good.length ? "Ticked: you have it." : ""}${need.length ? ` Dashed: you would need it.` : ""}</p>` : ""}
+    ${x.mix?.length ? `<h3 class="label">What kind of work it is</h3>${mixBar(x.mix)}` : ""}
+    ${rows.length ? `<h3 class="label">How it fits you</h3><ul class="spec">${rows.map(r => specRow(r, x)).join("")}</ul>` : ""}
+    <a class="btn btn-secondary" href="${esc(f.link)}" target="_blank" rel="noopener">${icon("open")}Open the posting${f.source ? ` on ${esc(f.source)}` : ""}</a>
+  </div>`;
+}
+
+function paintCards() {
+  frame("find", `<header class="deck-head"><h1>Find</h1><span class="small muted num" id="find-note" role="status">${findNote()}</span>
+      <button class="btn btn-secondary btn-sm filter-open" type="button" data-filter-open>Filter<span class="num" ${findActive() ? "" : "hidden"}>${findActive()}</span></button>
+      <button class="btn btn-secondary btn-sm" type="button" data-list>List</button><button type="button" data-search hidden></button></header>
+    <div class="deck" id="deck"></div>
+    <div class="deck-act"><button class="btn btn-quiet" type="button" data-deck="undo" aria-label="Undo the last card">${icon("undo")}</button>
+      <button class="btn btn-secondary" type="button" data-deck="skip">Skip</button>
+      <button class="btn btn-secondary" type="button" data-deck="later">Later</button>
+      <button class="btn btn-primary" type="button" data-deck="save">Save</button></div>`);
+  $("[data-filter-open]").addEventListener("click", openFilter);
+  $("[data-list]").addEventListener("click", () => { store.set("find-view", "list"); paintFind(); });
+  $("[data-search]").addEventListener("click", searchFinds);
+  $(".deck-act").addEventListener("click", e => { const b = e.target.closest("[data-deck]"); if (b) deckDo(b.dataset.deck); });
+  $("#deck").addEventListener("click", e => {
+    if (e.target.closest("[data-deck-weak]")) { state.deckWeak = true; paintDeck(); deckAhead(); }
+    if (e.target.closest("[data-deck-search]")) { e.target.closest("button").disabled = true; searchFinds(); }
+  });
+  bindSwipe($("#deck"));
+  paintDeck();
+  if (!store.get("deck-hint") && deck().length) { store.set("deck-hint", "1"); toast("Swipe right to save, left to skip.", { ms: 5000 }); }
+}
+
+function paintDeck() {
+  const box = $("#deck");
+  if (!box) return;
+  const [f, next] = deck(), weak = findShown().filter(isWeak).length;
+  state.deckTop = f?.id ?? null;
+  box.innerHTML = f ? `${next ? `<article class="dcard under" aria-hidden="true" inert>${deckCard(next)}</article>` : ""}
+      <article class="dcard top" data-id="${esc(f.id)}">${deckCard(f)}<span class="stamp yes" aria-hidden="true">Save</span><span class="stamp no" aria-hidden="true">Skip</span></article>`
+    : `<div class="deck-end"><h2 class="title-md">${findActive() ? "No more jobs match this filter" : "You have seen them all"}</h2>
+        <p class="muted">${weak && !state.deckWeak ? `${plural(weak, "job")} left that fit less well or are over a month old.` : "Sift tells you when it finds a new one."}</p>
+        ${weak && !state.deckWeak ? `<button class="btn btn-primary" type="button" data-deck-weak>Show them</button>` : ""}
+        <button class="btn btn-secondary" type="button" data-deck-search>Search again</button></div>`;
+  $$("[data-deck]").forEach(b => { b.disabled = b.dataset.deck === "undo" ? !state.deckUndo : !f; });
+  const note = $("#find-note"); if (note) note.textContent = findNote();
+}
+
+// The card on top and the next two are read in full before you reach them.
+async function deckAhead() {
+  const run = state.findRun = Symbol("run");
+  for (const f of deck().slice(0, 3)) {
+    if (state.findRun !== run || !$("#deck") || offline.away) return;
+    if (f.read || f.failed) continue;
+    try { await readFind(f.id); } catch { f.failed = true; }
+    if (state.findRun !== run || !$("#deck")) return;
+    if (!state.finds.items.includes(f) || deck()[1]?.id === f.id) paintDeckKeep();
+    else if (state.deckTop === f.id) paintDeckKeep();
+  }
+}
+
+// Draw the cards again without losing your place in the one you are reading.
+function paintDeckKeep() {
+  if ($(".dcard.drag, .dcard.gone")) return setTimeout(paintDeckKeep, 350);
+  const id = state.deckTop, y = $(".dcard.top .dcard-scroll")?.scrollTop || 0;
+  paintDeck();
+  if (state.deckTop === id && y) $(".dcard.top .dcard-scroll").scrollTop = y;
+}
+
+const deckLeft = () => { if (state.status?.finds) state.status.finds.new = worthReading(); paintFindCount(); };
+
+async function deckDo(act, from = 0) {
+  if (act === "undo") return deckUndo();
+  const el = $(".dcard.top"), f = state.finds.items.find(x => x.id === state.deckTop);
+  if (!el || !f || el.classList.contains("gone")) return;
+  el.classList.add("gone");
+  const to = act === "save" ? 1 : act === "skip" ? -1 : 0;
+  if (!reduced()) {
+    await el.animate([{ transform: `translateX(${from}px) rotate(${from / 24}deg)`, opacity: 1 },
+      { transform: to ? `translateX(${to * innerWidth * 1.15}px) rotate(${to * 14}deg)` : "translateY(40px) scale(.94)", opacity: to ? 1 : 0 }],
+    { duration: 260, easing: "cubic-bezier(.4,0,.8,.6)" }).finished.catch(() => {});
+  }
+  const path = `/api/finds/${encodeURIComponent(f.id)}`;
+  state.deckTop = null;
+  if (act === "later") {
+    state.deckLater = [...(state.deckLater || []).filter(x => x !== f.id), f.id];
+    state.deckUndo = { f, act };
+  } else {
+    state.finds.items = state.finds.items.filter(x => x !== f);
+    const had = new Set(state.jobs.map(j => j.id));
+    const sent = api(`${path}/${act}`, { method: "POST", ...(act === "skip" ? { json: {} } : {}) });
+    state.deckUndo = { f, act, sent, had };
+    sent.then(job => {
+      if (act === "save") {
+        toast(job.waiting ? "Saved on this phone. It joins your jobs when the laptop is back." : `Saved. Fit ${job.score}.`,
+          job.waiting ? { ms: 4000 } : { action: "Open", onAction: () => go(`#/job/${encodeURIComponent(job.id)}`) });
+        loadJobs().catch(() => {});
+      } else toast("Skipped.", { action: "Say why", onAction: () => deckWhy(f) });
+    }).catch(ex => {  // it did not arrive: the card comes back
+      toast(ex.message);
+      if (!state.finds.items.includes(f)) state.finds.items.unshift(f);
+      state.deckTop = f.id; state.deckUndo = null;
+      deckLeft(); paintDeck();
+    });
+  }
+  deckLeft();
+  paintDeck();
+  deckAhead();
+}
+
+async function deckUndo() {
+  const u = state.deckUndo;
+  if (!u) return;
+  state.deckUndo = null;
+  const path = `/api/finds/${encodeURIComponent(u.f.id)}`;
+  try {
+    if (u.act === "later") state.deckLater = state.deckLater.filter(x => x !== u.f.id);
+    else {
+      const job = await u.sent;
+      if (!(u.act === "save" && job.waiting && offline.cancel(`${path}/save`))) {
+        // A job that was in your list before keeps its place there.
+        if (u.act === "save" && job.id && !job.waiting && !u.had.has(job.id)) await api(`/api/jobs/${encodeURIComponent(job.id)}`, { method: "DELETE" });
+        await api(`${path}/skip`, { method: "POST", json: { undo: true } });
+      }
+      if (!state.finds.items.includes(u.f)) state.finds.items.push(u.f);
+      state.finds.items.sort((a, b) => (b.rank ?? b.score ?? 0) - (a.rank ?? a.score ?? 0));
+      if (u.act === "save") loadJobs().catch(() => {});
+    }
+    state.deckTop = u.f.id;
+    deckLeft(); paintDeck();
+    if (!reduced()) $(".dcard.top")?.animate([{ transform: `translateX(${u.act === "save" ? 60 : u.act === "skip" ? -60 : 0}%) rotate(4deg)`, opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 280, easing: "cubic-bezier(.23,1,.32,1)" });
+  } catch (ex) { toast(ex.message); }
+}
+
+function deckWhy(f) {
+  openSheet(`<h2 id="sheet-title" class="title-md">Why not this one?</h2><p class="small muted">${esc(f.title)}${f.company ? ` at ${esc(f.company)}` : ""}. Jobs like it then move down.</p>
+    <div class="fchips">${WHY.filter(w => w[0] && w[2](f)).map(([k, l]) => `<button class="fchip" type="button" data-why="${k}">${l}</button>`).join("")}</div>`, s =>
+    $(".fchips", s).addEventListener("click", async e => {
+      const why = e.target.closest("[data-why]")?.dataset.why;
+      if (!why) return;
+      closeSheet();
+      if (state.deckUndo?.f === f) state.deckUndo = why === "company" ? null : state.deckUndo;
+      try {
+        await api(`/api/finds/${encodeURIComponent(f.id)}/skip`, { method: "POST", json: { why } });
+        state.finds = await api("/api/finds");
+        deckLeft(); if (onFind()) { paintDeck(); deckAhead(); }
+        toast(WHY.find(w => w[0] === why)[3](f));
+      } catch (ex) { toast(ex.message); }
+    }));
+}
+
+// A swipe follows the finger. Up and down scrolls the card; sideways, far or fast enough, decides.
+function bindSwipe(box) {
+  let s = null;
+  const el = () => $(".dcard.top", box);
+  const show = dx => {
+    const c = el();
+    c.style.transform = dx ? `translateX(${dx}px) rotate(${dx / 24}deg)` : "";
+    $(".stamp.yes", c).style.opacity = Math.max(0, Math.min(1, (dx - 24) / 70));
+    $(".stamp.no", c).style.opacity = Math.max(0, Math.min(1, (-dx - 24) / 70));
+  };
+  box.addEventListener("pointerdown", e => {
+    if (!e.isPrimary || !e.target.closest(".dcard.top") || el().classList.contains("gone") || e.clientX < 18) return;  // the edge belongs to the phone's own back swipe
+    s = { x: e.clientX, y: e.clientY, t: performance.now(), dx: 0, on: false };
+  });
+  box.addEventListener("pointermove", e => {
+    if (!s) return;
+    const dx = e.clientX - s.x, dy = e.clientY - s.y;
+    if (!s.on) {
+      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { s = null; return; }
+      if (Math.abs(dx) < 10) return;
+      s.on = true; box.setPointerCapture(e.pointerId); el().classList.add("drag");
+    }
+    s.dx = dx; show(dx);
+  });
+  const end = e => {
+    if (!s) return;
+    const { dx, on, t } = s, c = el();
+    s = null;
+    if (!on) return;
+    c.classList.remove("drag");
+    const fast = Math.abs(dx) / (performance.now() - t) > 0.5 && Math.abs(dx) > 40;
+    if (e.type === "pointerup" && (Math.abs(dx) > box.clientWidth * 0.3 || fast)) return deckDo(dx > 0 ? "save" : "skip", dx);
+    if (!reduced()) c.animate([{ transform: c.style.transform }, { transform: "none" }], { duration: 260, easing: "cubic-bezier(.23,1,.32,1)" });
+    show(0);
+  };
+  box.addEventListener("pointerup", end);
+  box.addEventListener("pointercancel", end);
+  // A link under the finger must not open at the end of a swipe.
+  box.addEventListener("dragstart", e => e.preventDefault());
 }
 
 // The best few are read without asking, one at a time, so the list sorts itself out while you look at it.

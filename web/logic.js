@@ -219,6 +219,13 @@ const SEARCH_PHRASES = [
   ["level", "Junior", / (?:junior|entry[- ]level|graduate) /g], ["level", "Mid", / mid(?:[- ]level)? /g], ["level", "Senior", / senior /g],
 ];
 const SEARCH_FILLER = new Set("in a an the job jobs with and near me for of at to or that which is are role roles position positions only show".split(" "));
+// The cards on a phone: the one you are looking at stays on top, then the best fits, then those you put off.
+export function deckOrder(items, { top = null, later = [], weak = false, isWeak = () => false } = {}) {
+  const rank = f => f.id === top ? -1 : later.indexOf(f.id) + 1;
+  return items.filter(f => weak || f.id === top || !isWeak(f)).map((f, i) => [rank(f), i, f])
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(x => x[2]);
+}
+
 export function parseSearch(text, { sites = [], skills = [] } = {}) {
   let t = ` ${String(text || "").toLowerCase().replace(/[,;]/g, " ").replace(/\s+/g, " ").trim()} `;
   const filter = {};

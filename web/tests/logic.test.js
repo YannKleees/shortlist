@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   addDays, normalizeJob, parseImport, mergeJobs, setStatus,
-  isFollowUpDue, filterJobs, sortJobs, summarize,
+  isFollowUpDue, filterJobs, sortJobs, summarize, deckOrder,
 } from "../logic.js";
 
 const NOW = "2026-11-08T12:00:00.000Z";
@@ -197,4 +197,12 @@ test("appliedMonth puts each application on its day, weeks starting on Monday", 
 test("todayISO is the day on your own clock", () => {
   assert.equal(todayISO(new Date(2026, 11, 24, 0, 30)), "2026-12-24");
   assert.equal(todayISO(new Date(2026, 11, 24, 23, 30)), "2026-12-24");
+});
+
+test("the cards on a phone: the open one first, weak ones on request, put off ones last", () => {
+  const items = [{ id: "a" }, { id: "b" }, { id: "c", weak: true }, { id: "d" }], isWeak = f => Boolean(f.weak), ids = o => deckOrder(items, { isWeak, ...o }).map(f => f.id).join("");
+  assert.equal(ids(), "abd");
+  assert.equal(ids({ weak: true }), "abcd");
+  assert.equal(ids({ later: ["b", "a"] }), "dba");
+  assert.equal(ids({ top: "c", later: ["a"] }), "cbda", "a card that turned out weak while you read it stays");
 });

@@ -133,6 +133,13 @@ export class Offline {
     return { r: { ok: true, status: 200 }, data: answer(late, job) };
   }
 
+  // Take back a change that is still waiting. True when there was one.
+  cancel(path) {
+    const left = this.waiting.filter(o => o.path !== path), had = left.length < this.waiting.length;
+    if (had) { write("sift-waiting", left); this.onChange("waiting"); }
+    return had;
+  }
+
   init(op) {
     return { method: op.method, headers: { "Content-Type": "application/json", "X-Sift-Op": op.id }, ...(op.json === undefined ? {} : { body: JSON.stringify(op.json) }) };
   }

@@ -1,3 +1,4 @@
+import html
 import imaplib
 import json
 import mimetypes
@@ -880,6 +881,9 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
     def find_api(f):
         d = {k: f[k] for k in ("id", "title", "company", "location", "link", "source", "posted", "score", "fit")}
         facts = _json(f["facts"], None)
+        if f["read"] and not (facts or {}).get("tasks"):  # nothing under "what you will do": then how the posting begins
+            begins = ingest.summarize(html.unescape(html.unescape(f["text"] or "")).replace("\xa0", " "))
+            d["about"] = begins if len(begins) > 60 else ""
         d.update(read=bool(f["read"]), facts=facts, reasons=_json(f["reasons"], []), workSetup=f["work_setup"] or "",
                  distanceKm=f["distance_km"], **{k: (facts or {}).get(k) or "" for k in ("type", "hours", "salary")},
                  level=(facts or {}).get("level") or "unknown", have=(facts or {}).get("have") or [], need=(facts or {}).get("need") or [])
