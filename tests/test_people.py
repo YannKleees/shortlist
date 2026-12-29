@@ -6,6 +6,8 @@ from fastapi.testclient import TestClient
 
 from shortlist import discover, people
 from shortlist.__main__ import main
+from shortlist.extract import rule_extract
+from shortlist.scoring import score_job
 from shortlist.server import create_app
 
 
@@ -48,6 +50,15 @@ def test_a_job_in_the_second_place_is_not_far(tmp_path):
     assert part("Utrecht")["points"] == 10 and "Utrecht" in part("Utrecht")["note"]
     assert part("Berlin")["points"] == 0
     assert [s["place"] for s in discover._spots("linkedin", "any", ["Luxembourg", "Utrecht"])] == ["Luxembourg", "Utrecht"]
+
+
+def test_a_manager_title_you_ask_for_is_not_a_senior_job():
+    level = lambda title, *roles: rule_extract("", title, roles)["seniority"]
+    assert level("Marketing Manager") == "senior" and level("Marketing Manager", "Marketing Manager") != "senior"
+    assert level("Senior Marketing Manager", "Marketing Manager") == "senior" and level("Head of Marketing", "Marketing Manager") == "senior"
+    want = {"roles": ["Marketing Manager"], "levels": ["mid"], "years": 3, "where": ["Luxembourg"], "setup": "", "degrees": []}
+    job = {"company": "X", "role": "Marketing Manager", "location": "Luxembourg", "posting_text": "Marketing Manager, hybrid. 3 years of experience. English."}
+    assert score_job(job, "Marketing", profile=want)["score"] >= 60
 
 
 def test_other_professions_are_not_filtered_as_no_data_job():

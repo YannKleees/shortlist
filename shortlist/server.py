@@ -1048,7 +1048,7 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
         added, seen = [], finds.seen()
         no_senior = bool(p["levels"]) and "senior" not in p["levels"]
         for f in found:
-            if no_senior and rule_extract("", f["title"])["seniority"] == "senior":
+            if no_senior and rule_extract("", f["title"], p["roles"])["seniority"] == "senior":
                 continue  # "Senior Data Analyst" when you asked for junior roles
             if (is_hidden(f["company"]) or finds.known(f["id"]) or seen.has(f["company"], f["title"])
                     or db.find_job(con, f["company"], f["title"], ingest.canonical_link(f["link"]))):

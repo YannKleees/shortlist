@@ -118,14 +118,19 @@ def languages_required(t):
     return [name for name, p in LANGS.items() if any(needed(m) for m in re.finditer(p, t))]
 
 
-def rule_extract(text, title=""):
+def rule_extract(text, title="", roles=()):
     t = text.lower()
     ti = (title or "").lower()
+    # Somebody who looks for "Marketing Manager" does not mean a senior job by it, so that word says nothing about the level.
+    ranks = {m for r in roles for m in re.findall(SENIOR_TITLE, str(r).lower())}
+    rank_free = ti
+    for word in ranks:
+        rank_free = rank_free.replace(word, " ")
     has = lambda p: re.search(p, t) is not None
 
     if re.search(INTERN, ti or t.strip().split("\n")[0][:120]):  # pasted without a title: its first line is one
         sen = "intern"
-    elif ti and re.search(SENIOR_TITLE, ti):
+    elif ti and re.search(SENIOR_TITLE, rank_free):
         sen = "senior"
     elif ti and re.search(JUNIOR, ti):
         sen = "junior"

@@ -16,18 +16,18 @@ def job_text(j):
     return j.get("posting_text") or " ".join(str(j.get(k) or "") for k in ("role", "location", "pros", "cons", "notes"))
 
 
-def extract(text, cv, title, use_llm):
+def extract(text, cv, title, use_llm, roles=()):
     if use_llm:
         try:
             return llm_extract(text, cv, model=os.environ.get("SHORTLIST_CLAUDE_MODEL", DEFAULT_MODEL))
         except Exception:  # no network or no credit: the rules still give a fair score
             pass
-    return rule_extract(text, title)
+    return rule_extract(text, title, roles)
 
 
 def frame(jobs, cv, use_llm=False, spoken=None, profile=None):
     texts = [job_text(j) for j in jobs]
-    ext = [extract(t, cv, j.get("role", ""), use_llm) for t, j in zip(texts, jobs, strict=True)]
+    ext = [extract(t, cv, j.get("role", ""), use_llm, (profile or {}).get("roles") or ()) for t, j in zip(texts, jobs, strict=True)]
     for e, j in zip(ext, jobs, strict=True):
         if j.get("level") in SENIORITY:  # you said what level it is: that wins over what was read
             e.update(seniority=j["level"], job_type="Internship" if j["level"] == "intern" else "Job" if e["seniority"] == "intern" else e["job_type"])
