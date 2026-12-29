@@ -65,6 +65,7 @@ def add(path, name, port=8000):
     print(f"{who['name']} has a Sift of their own, in {who['db']}.")
     print(f"1. Open its address once: tailscale funnel --bg --https={who['out']} {who['port']}")
     print("2. Restart Sift.")
+    print(f"   {who['name']} chooses a password and is led through the setup after opening the link.")
     print(f"3. Send {who['name']} this link. It works once, for {DAYS} days: {link}")
     return 0
 

@@ -209,6 +209,7 @@ async function route() {
   if (r.name === "join" && r.sub === "auto" && state.user) { history.replaceState(null, "", "#/"); return route(); }
   if (r.name === "join") return renderJoin(r.id, r.sub === "auto");
   if (!state.user) return state.needsSetup ? renderSetup() : renderLogin();
+  if (isOwner() && state.status?.welcome) return renderWelcome();
   if (r.name === "add") { history.replaceState(null, "", "#/"); renderJobs(); return openAdd(); }
   // Documents and Portfolio were two screens once; old links land on the one they became.
   if (r.name === "docs" || r.name === "portfolio") { history.replaceState(null, "", r.name === "docs" ? "#/me/cv" : "#/me"); return route(); }
@@ -1314,6 +1315,8 @@ async function searchFinds() {
   b.disabled = true; b.classList.add("busy");
   if (note) note.textContent = onCards() ? "Searching 14 sites" : "Searching LinkedIn, jobs.lu, EURES and eleven more job sites for your job titles. This takes a few minutes.";
   setLive("Searching 14 sites");
+  if ($("#deck") && !deck().length) paintDeck();
+  const before = state.finds?.at;
   try {
     const d = await api("/api/finds/search", { method: "POST" }).finally(() => setLive());
     state.finds = d; state.findSpots = null;
@@ -1324,10 +1327,31 @@ async function searchFinds() {
     toast(d.added ? `${plural(d.added, "new job")} found` : "Nothing new since the last search");
     if (onCards()) deckAhead(); else readAhead();
   } catch (ex) {
+    // A phone gives up on an answer that takes minutes, but the search goes on: look for its result now and then.
+    if (ex.offline || ex.status === 409) { waitForSearch(before); return; }
     toast(ex.message, { ms: 6000 });
+    if ($("#deck")) paintDeck();
     if (b.isConnected) { b.disabled = false; b.classList.remove("busy"); }
     if (note?.isConnected) note.textContent = findNote();
   }
+}
+
+async function waitForSearch(before, tries = 40) {
+  setLive("Searching 14 sites");
+  if ($("#deck") && !deck().length) paintDeck();
+  for (let i = 0; i < tries; i++) {
+    await new Promise(r => setTimeout(r, 15000));
+    const d = await api("/api/finds").catch(() => null);
+    if (!d?.at || d.at === before) continue;
+    setLive();
+    state.finds = d; state.findSpots = null;
+    if (state.status) state.status.finds = { new: worthReading(), at: d.at };
+    paintFindCount();
+    if (onFind()) { paintFind(); if (onCards()) deckAhead(); }
+    return;
+  }
+  setLive();
+  if (onFind()) paintFind();
 }
 
 // Read a posting in full: the first guess from the title becomes a real score, with the years and degree asked.
@@ -1413,6 +1437,8 @@ function paintDeck() {
   state.deckTop = f?.id ?? null;
   box.innerHTML = f ? `${next ? `<article class="dcard under" aria-hidden="true" inert>${deckCard(next)}</article>` : ""}
       <article class="dcard top" data-id="${esc(f.id)}">${deckCard(f)}<span class="stamp yes" aria-hidden="true">Save</span><span class="stamp no" aria-hidden="true">Skip</span></article>`
+    : state.live ? `<div class="deck-end">${SIEVE}<h2 class="title-md">Looking for your jobs</h2>
+        <p class="muted">Sift is asking 14 job sites. That takes a few minutes. You can close it: the jobs are here when you come back.</p></div>`
     : `<div class="deck-end"><h2 class="title-md">${findActive() ? "No more jobs match this filter" : "You have seen them all"}</h2>
         <p class="muted">${weak && !state.deckWeak ? `${plural(weak, "job")} left that fit less well or are over a month old.` : "Sift tells you when it finds a new one."}</p>
         ${weak && !state.deckWeak ? `<button class="btn btn-primary" type="button" data-deck-weak>Show them</button>` : ""}
@@ -2880,6 +2906,103 @@ function renderSetup() {
   authForm("#setup-form", "/api/auth/setup");
 }
 
+// The guided setup of a new account: one question per screen, with the way there on top. Each step is saved at once, so
+// it goes on where you left, also after moving from the browser to the icon on the Home Screen.
+
+const WELCOME = [["password", "Password"], ["app", "App"], ["jobs", "Job"], ["places", "Place"], ["cv", "CV"], ["alerts", "Alerts"]];
+// On a computer there is no app to add, and in the app that step is done.
+const welcomeSteps = () => WELCOME.filter(([k]) => k !== "app" || (isPhone() && !standalone()));
+
+function renderWelcome(step = state.status.welcome) {
+  const steps = welcomeSteps(), all = WELCOME.map(s => s[0]);
+  if (step === "password" && state.user.hasPassword && state.status.welcome === "password") step = "app";
+  if (!steps.some(s => s[0] === step)) step = all.slice(all.indexOf(step) + 1).find(k => steps.some(s => s[0] === k));
+  const at = steps.findIndex(s => s[0] === step), reached = Math.max(at, steps.findIndex(s => s[0] === state.status.welcome));
+  const p = state.status.profile || {}, cv = state.status.cv, name = esc((state.user.name || "").split(" ")[0]);
+  const next = steps[at + 1]?.[0] || "done", last = next === "done";
+  const buttons = (label, skip = "") => `<p class="error" data-error role="alert"></p><button class="btn btn-primary btn-lg" type="submit">${label}</button>
+    ${skip ? `<button class="btn btn-quiet" type="button" data-w-skip>${skip}</button>` : ""}`;
+  const body = {
+    password: () => `<div><h1 class="title-xl">Hello ${name}</h1><p class="muted">Sift looks for jobs, tells you how well each one fits and keeps track of where you applied. Setting it up takes about three minutes.</p></div>
+      <input type="text" name="name" value="${esc(state.user.name)}" autocomplete="username" hidden>
+      <label class="field-label">Choose a password<input class="field" type="password" name="password" autocomplete="new-password" minlength="8" required placeholder="At least 8 characters"></label>
+      <label class="check"><input type="checkbox" data-w-show><span>Show password</span></label>
+      <p class="hint">Your name for signing in is <b>${esc(state.user.name)}</b>. Longer is safer: three words that do not belong together are easy to remember and hard to guess.</p>${buttons("Next")}`,
+    app: () => `<div><h1 class="title-xl">Put Sift on your phone</h1><p class="muted">It then opens like any other app and can tell you about new jobs.</p></div>
+      <ol class="w-how">${isIOS() ? `<li>Tap <b>Share</b> ${icon("share")} in Safari. On newer iPhones it is behind the three dots.</li><li>Tap <b>Add to Home Screen</b>, then <b>Add</b>.</li>`
+        : `<li>Open the menu of your browser, the three dots.</li><li>Tap <b>Add to Home screen</b> or <b>Install app</b>.</li>`}
+        <li>Open Sift from the <b>new icon</b> and sign in as <b>${esc(state.user.name)}</b> with your password. You go on from here.</li></ol>${buttons("Go on in the browser instead")}`,
+    jobs: () => `<div><h1 class="title-xl">What job are you looking for?</h1><p class="muted">Up to four job titles, separated by commas. Use the words an employer would write.</p></div>
+      <label class="field-label">Job titles<input class="field" name="roles" value="${esc((p.roles || []).join(", "))}" placeholder="Marketing Manager, Event Manager" autocapitalize="words" required></label>
+      <fieldset class="checks-row"><legend>Level, one or more</legend>${LEVEL_NAMES.map(([k, l]) => `<label class="check"><input type="checkbox" name="levels" value="${k}" ${p.levels?.includes(k) ? "checked" : ""}><span>${l}</span></label>`).join("")}</fieldset>
+      <label class="field-label">Years of work experience<input class="field num" name="years" type="number" min="0" max="40" inputmode="numeric" value="${p.years || 0}"></label>${buttons("Next")}`,
+    places: () => `<div><h1 class="title-xl">Where?</h1><p class="muted">Jobs close to home, in a language you speak, come first.</p></div>
+      <div class="grid-2"><label class="field-label">Where to look<input class="field" name="where" value="${esc(p.where?.[0] || "")}" placeholder="Luxembourg" required></label>
+        <label class="field-label">Second place, if you like<input class="field" name="where" value="${esc(p.where?.[1] || "")}" placeholder="Trier"></label></div>
+      <label class="field-label">Where you live<input class="field" name="home" value="${esc(state.status.home || "")}" placeholder="Town, or street and town" autocomplete="street-address"></label>
+      <label class="field-label">Languages you speak<input class="field" name="languages" value="${esc(state.status.languages || "")}"></label>
+      <label class="field-label">Home office<select class="field" name="setup">${[["", "No preference"], ["Hybrid", "Hybrid"], ["Remote", "Remote"], ["On site", "On site"]].map(([v, l]) => `<option value="${v}" ${(p.setup || "") === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>${buttons("Next")}`,
+    cv: () => `<div><h1 class="title-xl">Your CV</h1><p class="muted">With it, Sift compares every job with what you can do, and letters use your real experience.</p></div>
+      ${cv ? `<p class="w-done">${icon("check")}<span>${esc(cv.filename)}</span></p>` : ""}
+      <label class="btn btn-secondary btn-lg w-file">${cv ? "Choose another file" : "Choose a file"}<input type="file" accept=".pdf,.docx,.tex,.zip,.txt,.md" class="sr" data-w-cv></label>
+      <p class="hint">PDF or Word. It is stored on the computer that Sift runs on, not at a job site.</p>
+      ${cv ? buttons(last ? "Start looking" : "Next") : `<p class="error" data-error role="alert"></p><button class="btn btn-quiet" type="button" data-w-skip>Later</button>`}`,
+    alerts: () => `<div><h1 class="title-xl">Hear about new jobs</h1><p class="muted">One message when a new job fits you or a company answers. You can switch each kind off in Settings.</p></div>
+      ${"PushManager" in window ? buttons("Turn on and start looking", "Not now, start looking")
+        : `<p class="callout small">${isIOS() ? "This works once Sift is on your Home Screen. You can turn it on there later, under Settings." : "This browser cannot show notifications."}</p>${buttons("Start looking")}`}`,
+  }[step];
+  gate(`<nav aria-label="Setup"><ol class="crumbs">${steps.map(([k, l], i) => `<li>${i <= reached && i !== at
+      ? `<button type="button" data-w-to="${k}">${i < reached ? icon("check") : ""}${l}</button>` : `<span ${i === at ? 'aria-current="step"' : ""}>${l}</span>`}</li>`).join("")}</ol></nav>
+    <form class="form w-form" id="welcome" data-step="${step}">${body()}</form>`);
+  const f = $("#welcome"), err = $("[data-error]", f);
+  // A step you went back to does not send you back when you leave: what was reached stays reached.
+  const move = async json => {
+    const to = steps.findIndex(s => s[0] === next), keep = !last && to < reached ? steps[reached][0] : next;
+    state.status = await api("/api/settings", { method: "PUT", json: { ...json, welcome: keep } });
+    if (!last) return renderWelcome(next);
+    celebrate($(".btn-primary", f));
+    history.replaceState(null, "", "#/find");
+    await route();
+  };
+  const run = async work => {
+    const b = $$("button", f); b.forEach(x => { x.disabled = true; });
+    try { await work(); } catch (ex) { err.textContent = ex.message; b.forEach(x => { x.disabled = false; }); }
+  };
+  $$("[data-w-to]").forEach(b => b.addEventListener("click", () => renderWelcome(b.dataset.wTo)));
+  $("[data-w-skip]", f)?.addEventListener("click", () => run(() => move({})));
+  $("[data-w-show]", f)?.addEventListener("change", e => { f.password.type = e.target.checked ? "text" : "password"; });
+  $("[data-w-cv]", f)?.addEventListener("change", e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    run(async () => {
+      err.textContent = ""; $(".w-file", f).firstChild.textContent = "Reading your CV";
+      const fd = new FormData(); fd.append("file", file);
+      try { await api("/api/cv", { method: "POST", body: fd }); } catch (ex) { $(".w-file", f).firstChild.textContent = "Choose a file"; throw ex; }
+      await loadStatus();
+      renderWelcome("cv");
+    });
+  });
+  f.addEventListener("submit", e => {
+    e.preventDefault();
+    const d = new FormData(f);
+    err.textContent = "";
+    run(async () => {
+      if (step === "password") {
+        state.user = { ...state.user, ...await api("/api/me", { method: "PUT", json: { password: d.get("password") } }) };
+        return move({});
+      }
+      if (step === "jobs") {
+        if (!d.getAll("levels").length) throw new Error("Choose at least one level.");
+        return move({ profile: { ...p, roles: d.get("roles"), levels: d.getAll("levels"), years: d.get("years") } });
+      }
+      if (step === "places") return move({ home: d.get("home"), languages: d.get("languages"),
+        profile: { ...p, where: d.getAll("where").map(w => w.replace(/,.*/, "").trim()).filter(Boolean), setup: d.get("setup") } });
+      if (step === "alerts" && "PushManager" in window) await enablePush();
+      return move({});
+    });
+  });
+}
+
 function renderLogin() {
   gate(`${brandBig}<div><h1 class="title-xl">Welcome back</h1></div>
     <form class="form" id="login-form">
@@ -2933,7 +3056,7 @@ async function renderJoin(token, auto = false) {
       const { user } = await api("/api/auth/join", { method: "POST", json: { token, name: e.target.name?.value } });
       history.replaceState(null, "", "#/");
       await signedIn(user);
-      if (isIOS() && !standalone()) toast("Tip: tap Share, then Add to Home Screen", { ms: 6000 });
+      if (isIOS() && !standalone() && !state.status?.welcome) toast("Tip: tap Share, then Add to Home Screen", { ms: 6000 });
     } catch (ex) { $("[data-error]", e.target).textContent = ex.message; }
   });
 }
@@ -2972,6 +3095,7 @@ async function start() {
   loadJobs().catch(ex => toast(ex.message));
   loadInbox().then(() => { if (parseRoute().name === "jobs") renderList(); }).catch(() => {});
   status.then(() => {
+    if (isOwner() && state.status?.welcome) return route();
     if (parseRoute().name !== "jobs") return;
     if (isOwner() && !state.status?.cv) return renderJobs();
     const line = $("#summary");

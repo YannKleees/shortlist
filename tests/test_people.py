@@ -31,6 +31,21 @@ def test_somebody_else_gets_a_sift_of_their_own(tmp_path, monkeypatch, capsys):
     assert main(["--db", str(path), "--new-person", "jill"]) == 0 and len(json.loads((tmp_path / "people.json").read_text())) == 1
 
 
+def test_the_guided_setup_goes_on_where_you_left_and_ends(tmp_path):
+    c = signed_in(create_app(tmp_path / "a.db", env={}))
+    step = lambda: c.get("/api/status").json()["welcome"]
+    assert step() == "password"
+    c.put("/api/settings", json={"welcome": "places", "profile": {"roles": "Event Manager", "levels": ["mid"]}})
+    assert step() == "places", "saving the job title does not end it"
+    c.put("/api/settings", json={"welcome": "nonsense"})
+    assert step() == "places"
+    c.put("/api/settings", json={"welcome": "done"})
+    assert step() == ""
+    old = signed_in(create_app(tmp_path / "b.db", env={}))
+    old.put("/api/settings", json={"profile": {"roles": "Data Scientist"}})
+    assert old.get("/api/status").json()["welcome"] == "", "somebody who uses Sift already is not asked"
+
+
 def test_a_job_in_the_second_place_is_not_far(tmp_path):
     points = {"junglinster": (49.71, 6.25), "luxembourg": (49.61, 6.13), "utrecht": (52.09, 5.12), "berlin": (52.52, 13.40)}
 

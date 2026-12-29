@@ -1262,3 +1262,32 @@ body:has(.deck) .toast { inset: calc(var(--safe-top) + var(--notch) + var(--sync
   input:not([type="checkbox"], [type="range"]), select, textarea, textarea.field.field-short, .inline { font-size: 16px; }
   body:has(.deck) .toast { inset: calc(var(--safe-top) + 6px) auto auto 50%; }
 }
+
+/* The guided setup: where you are, on top of every step. */
+.crumbs { display: flex; flex-wrap: wrap; gap: 0 6px; font-size: 14px; }
+.crumbs li { display: flex; align-items: center; gap: 6px; color: var(--ink-3); }
+.crumbs li + li::before { content: "/"; color: var(--line-strong); }
+.crumbs li > * { display: inline-flex; align-items: center; gap: 3px; min-height: 36px; }
+.crumbs [aria-current] { color: var(--ink); font-weight: 700; }
+.crumbs button { color: var(--ink-2); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-strong); }
+.crumbs svg { width: 14px; height: 14px; }
+.gate-card:has(.crumbs) { max-width: 480px; }
+.w-form { gap: 18px; }
+.w-form .title-xl { font-size: 30px; margin-bottom: 8px; }
+.w-form [data-error]:empty { display: none; }
+.w-form .check { justify-self: start; }
+.w-how { counter-reset: w; display: grid; gap: 14px; }
+.w-how li { counter-increment: w; position: relative; padding-left: 38px; line-height: 1.45; }
+.w-how li::before { content: counter(w); position: absolute; left: 0; top: -1px; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%; background: var(--ink); color: var(--on-ink); font: 600 14px/1 var(--numeric); }
+.w-how svg { width: 18px; height: 18px; vertical-align: -4px; }
+.w-file { cursor: pointer; }
+.w-file:focus-within { outline: 2px solid var(--ink); outline-offset: 2px; }
+.w-done { display: flex; align-items: center; gap: 8px; font-weight: 600; overflow-wrap: anywhere; }
+.w-done svg { width: 20px; height: 20px; flex: none; }
+.deck-end .sieve { width: 150px; }
+@media screen and (max-width: 759px) {
+  .gate:has(.crumbs) { place-items: start stretch; padding-top: calc(var(--safe-top) + 10px); }
+  .gate-card:has(.crumbs) { max-width: none; padding: 6px 0; border: 0; }
+}
+/* The screen says it already. */
+body:has(.deck-end .sieve) .notch-live { display: none; }

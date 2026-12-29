@@ -423,10 +423,19 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
 
     # Status and settings
 
+    STEPS = ("password", "app", "jobs", "places", "cv", "alerts", "done")
+
+    def welcome():
+        """The step of the guided setup somebody is at. Empty once it is done, and for a Sift that was in use before it existed."""
+        at = setting("welcome")
+        if at:
+            return "" if at == "done" else at
+        return "" if profile()["roles"] or db.get_cv(con) or db.list_jobs(con) else STEPS[0]
+
     @app.get("/api/status")
     def status(request: Request = None):
         u = getattr(request.state, "user", None) if request else None
-        base = {"publicUrl": public_url(), "vapidKey": pusher.public_key, "firstName": setting("first_name"),
+        base = {"publicUrl": public_url(), "vapidKey": pusher.public_key, "firstName": setting("first_name"), "welcome": welcome(),
                 "cv": None, "jobs": len(db.list_jobs(con))}
         cv = db.get_cv(con)
         if cv:
@@ -559,6 +568,8 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
             db.set_setting(con, "anthropic_key", str(payload["anthropic_key"] or "").strip())
         if "looking_for" in payload:
             db.set_setting(con, "looking_for", str(payload["looking_for"] or "").strip())
+        if payload.get("welcome") in STEPS:
+            db.set_setting(con, "welcome", payload["welcome"])
         if payload.get("mail_password"):
             db.set_setting(con, "mail_password", re.sub(r"\s+", "", str(payload["mail_password"])))  # Google shows it in groups of four
         changed = False

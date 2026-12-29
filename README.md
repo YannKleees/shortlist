@@ -76,7 +76,7 @@ A server cannot run a local model, so online Sift writes letters with Claude. A 
 
 ### A Sift for somebody else
 
-A helper sees your jobs. Somebody who looks for a job of their own gets their own Sift on the same computer: `python -m shortlist --new-person Jill`. It has its own database, address, CV and settings, starts together with yours, and prints the one Tailscale command and the sign in link to send. Up to two more people, because Funnel opens three ports.
+A helper sees your jobs. Somebody who looks for a job of their own gets their own Sift on the same computer: `python -m shortlist --new-person Jill`. It has its own database, address, CV and settings, starts together with yours, and prints the one Tailscale command and the sign in link to send. The link opens a guided setup: password, the app on the Home Screen, the job, the place, the CV and notifications, then the first search starts. Up to two more people, because Funnel opens three ports.
 
 ### On the iPhone
 
