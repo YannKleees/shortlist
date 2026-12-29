@@ -309,3 +309,17 @@ def test_the_spam_folder_is_searched_for_answers_too():
     with mail.Mailbox(ME, "right", factory=WithSpam([(3, False, raw(3, "hr@contoso.example", ME, "Your application at Contoso", "Thank you."))])) as box:
         assert sorted(m.subject for m in box.about("Contoso", sent=False)) == ["Interview", "Your application at Contoso"]
         assert box.about("Contoso", sent=True) == []
+
+
+def test_a_mailbox_is_tried_before_it_is_saved(tmp_path):
+    a = create_app(tmp_path / "c.db", fetch=None, wiki_get=None, geo_get=None, imap_factory=FakeImap([], password="abcdabcdabcdabcd"), env={})
+    c = signed_in(a)
+    go = lambda address, password, **kw: c.post("/api/mail/connect", json={"address": address, "password": password, **kw})
+    assert "app password" in go("jill@gmail.com", "my normal password 1").json()["detail"]
+    assert "Microsoft" in go("jill@hotmail.com", "abcdabcdabcdabcd").json()["detail"]
+    assert go("jill@example.lu", "secret").status_code == 422, "an unknown provider needs its server"
+    assert "refused" in go("jill@gmail.com", "aaaa bbbb cccc dddd").json()["detail"]
+    assert not c.get("/api/status").json()["mail"]["ready"], "nothing is saved until it works"
+    assert go("Jill@gmail.com", "abcd abcd abcd abcd").json() == {"ok": True, "address": "jill@gmail.com"}
+    assert c.get("/api/status").json()["mail"]["ready"] and a.state.check_mail()["ok"]
+    assert mail.provider("x@icloud.com")[2] == "imap.mail.me.com" and mail.provider("x@example.lu") is None

@@ -95,6 +95,19 @@ def parse_message(uid, raw):
                    subject=_header(msg.get("Subject")), date=day, text=text[:20000])
 
 
+# Who runs a mailbox, by its address: the server to ask and what an app password looks like there.
+PROVIDERS = [
+    ("Gmail", ("gmail.com", "googlemail.com"), "imap.gmail.com", r"[a-z]{16}"),
+    ("iCloud", ("icloud.com", "me.com", "mac.com"), "imap.mail.me.com", r"[a-z]{4}(?:-[a-z]{4}){3}"),
+]
+NO_IMAP = re.compile(r"@(?:outlook|hotmail|live|msn)\.", re.I)  # Microsoft lets only apps it has registered read a mailbox
+
+
+def provider(address):
+    end = (address or "").lower().rpartition("@")[2]
+    return next((p for p in PROVIDERS if end in p[1]), None)
+
+
 class Mailbox:
     """A thin, read only wrapper around imaplib that also understands Gmail search."""
 

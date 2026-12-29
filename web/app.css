@@ -1291,3 +1291,8 @@ body:has(.deck) .toast { inset: calc(var(--safe-top) + var(--notch) + var(--sync
 }
 /* The screen says it already. */
 body:has(.deck-end .sieve) .notch-live { display: none; }
+.w-how li p { margin-top: 8px; }
+.w-form .stack, #mail-form .stack { display: grid; gap: 16px; }
+#mail-form details[open] > summary { margin-bottom: 14px; }
+@media (max-width: 759px) { .crumbs { font-size: 13px; gap: 0 4px; } .crumbs li { gap: 4px; } .crumbs svg { display: none; } }
+#mail-form details .btn { margin-top: 16px; }

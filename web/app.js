@@ -771,9 +771,9 @@ async function renderInbox() {
   frame("inbox", `<a class="back" href="#/">${icon("back")}Jobs</a><div class="screen-head" style="display:flex;align-items:end;justify-content:space-between;gap:12px">
       <div><h1 class="title-xl">Mail</h1>${ready && isOwner() ? `<p class="small muted">${state.status.mail.lastCheck ? `Checked ${ago(state.status.mail.lastCheck)}` : "Not checked yet"}</p>` : ""}</div>
       ${ready && isOwner() ? `<button class="btn btn-secondary btn-sm" type="button" data-check-mail>Check now</button>` : ""}</div>
-    ${ready ? "" : `<div class="sec stack" style="margin-bottom:14px"><p class="title-md">Connect your Gmail</p>
+    ${ready ? "" : `<div class="sec stack" style="margin-bottom:14px"><p class="title-md">Connect your email</p>
       <p class="small muted">Then replies, invitations and rejections land here. Sift only reads your mail.</p>
-      <a class="btn btn-primary" href="#/settings/mail" style="justify-self:start">Connect Gmail</a></div>`}
+      <a class="btn btn-primary" href="#/settings/mail" style="justify-self:start">Connect email</a></div>`}
     <div class="chips" id="mail-filters" role="tablist" aria-label="Kind of mail"></div>
     <div id="mail-loose"></div>
     <div id="inbox" class="mail-list">${'<div class="skeleton"></div>'.repeat(3)}</div>`);
@@ -2700,11 +2700,11 @@ function mailBody(st) {
   const state_ = !m.ready ? "" : last.ok === false ? last.message : m.lastCheck ? `Connected, checked ${new Date(m.lastCheck).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}` : "Connected";
   return `<form class="form" id="mail-form">
     <p class="small muted">Sift only reads your mail. It never sends or deletes.</p>
-    <label class="field-label">Gmail address<input class="field" type="email" name="mail_address" value="${esc(m.address || "")}" placeholder="you@gmail.com"></label>
-    <label class="field-label">App password<input class="field" type="password" name="mail_password" autocomplete="new-password" placeholder="${m.ready ? "Saved" : "16 letters from Google"}"></label>
-    <p class="hint">Not your normal password: make one at <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener" style="color:var(--accent)">myaccount.google.com/apppasswords</a>.</p>
+    ${m.ready ? `<p class="w-done">${icon("check")}<span>${esc(m.address)}</span></p><details class="fix"><summary class="small muted">Connect again or change the address</summary>` : ""}
+    <div class="stack" data-mail-fields>${mailFields(m.address || "")}</div><p class="error" data-error role="alert"></p>
+    <button class="btn btn-primary" type="submit">Paste and connect</button>${m.ready ? "</details>" : ""}
     ${state_ ? `<p class="small ${last.ok === false ? "error" : "muted"}" id="mail-state" role="status">${esc(state_)}</p>` : `<p id="mail-state" hidden></p>`}
-    <div class="row-actions">${m.ready ? `<button class="btn btn-secondary" type="button" data-check-mail>Check now</button>` : ""}<button class="btn btn-primary" type="submit">Save</button></div></form>`;
+    <div class="row-actions">${m.ready ? `<button class="btn btn-secondary" type="button" data-check-mail>Check now</button>` : ""}</div></form>`;
 }
 
 function aiBody(st) {
@@ -2740,6 +2740,7 @@ async function uploadCv(e) {
 
 function bindYou() {
   const root = $("#root"), on = { signal: state.ctl.signal };
+  if ($("#mail-form")) bindMailFields($("#mail-form"));
   $("[data-cv]", root)?.addEventListener("change", uploadCv);
   $("[data-deep-review]", root)?.addEventListener("click", async e => {
     const b = e.currentTarget; b.disabled = true; b.textContent = "Reading your CV";
@@ -2775,7 +2776,11 @@ function bindYou() {
       const text = f.text.value.trim();
       saveLinkedin(text ? { link: f.link.value.trim(), text } : { link: f.link.value.trim() }, $("[type=submit]", f));
     }
-    if (f.id === "mail-form") { await saveSettings(f, "Saved. Checking your mail"); checkMail(); }
+    if (f.id === "mail-form") {
+      const b = $("[type=submit]", f), err = $("[data-error]", f);
+      b.disabled = true; err.textContent = "";
+      try { await connectMail(f); await renderYouKeep("f-mail"); checkMail(); } catch (ex) { err.textContent = ex.message; b.disabled = false; }
+    }
     if (f.id === "invite-form") {
       const name = f.name.value.trim();
       try { const { token } = await api("/api/people/invite", { method: "POST", json: { name } }); f.reset(); shareLinkSheet(name, token, false); renderYouKeep("f-family"); }
@@ -2906,10 +2911,63 @@ function renderSetup() {
   authForm("#setup-form", "/api/auth/setup");
 }
 
+// Connecting a mailbox: the address says who runs it, one button opens the page where the app password is made, and the
+// last one takes the password you copied and tries it at once. The normal password is never asked for.
+
+const MAIL_HOW = [
+  [/@(gmail|googlemail)\./i, "Google", "https://myaccount.google.com/apppasswords",
+    "Google asks you to sign in. Type <b>Sift</b> as the name, tap <b>Create</b> and copy the 16 letters.",
+    "If Google says the setting is not available, first turn on <a class=\"link\" href=\"https://myaccount.google.com/signinoptions/twosv\" target=\"_blank\" rel=\"noopener\">2-Step Verification</a>, then come back here."],
+  [/@(icloud|me|mac)\.com$/i, "Apple", "https://account.apple.com/account/manage",
+    "Sign in, open <b>App-Specific Passwords</b>, tap the plus, type <b>Sift</b> as the name and copy the password.", ""],
+];
+function mailFields(address) {
+  const how = MAIL_HOW.find(h => h[0].test(address)), ms = /@(outlook|hotmail|live|msn)\./i.test(address);
+  const other = !how && !ms && /@[^@\s]+\.\w{2,}$/.test(address);
+  return `<label class="field-label">Your email address<input class="field" type="email" name="address" value="${esc(address)}" autocomplete="email" inputmode="email" autocapitalize="off" placeholder="you@gmail.com" required></label>
+    ${ms ? `<p class="callout small">Microsoft does not let Sift read Outlook and Hotmail. Use a Gmail or iCloud address if you apply with one, or go on without: you can still mark answers by hand.</p>` : ""}
+    ${how ? `<ol class="w-how"><li><a class="btn btn-secondary btn-sm" href="${how[2]}" target="_blank" rel="noopener">${icon("open")}Open ${how[1]}</a><p>${how[3]}</p></li>
+      <li>Come back to Sift and tap <b>Paste and connect</b>.</li></ol>${how[4] ? `<p class="hint">${how[4]}</p>` : ""}` : ""}
+    ${other ? `<label class="field-label">IMAP server of your provider<input class="field" name="host" placeholder="imap.example.com" autocapitalize="off" spellcheck="false"></label>` : ""}
+    ${how || other ? `<label class="field-label" data-mail-pw hidden>App password<input class="field" type="password" name="password" autocomplete="off" placeholder="Press and hold, then Paste"></label>` : ""}`;
+}
+function bindMailFields(f) {
+  const box = $("[data-mail-fields]", f);
+  if (!box) return;
+  const kind = a => MAIL_HOW.findIndex(h => h[0].test(a)) + (/@(outlook|hotmail|live|msn)\./i.test(a) ? 10 : 0) + (/@[^@\s]+\.\w{2,}$/.test(a) ? 100 : 0);
+  let was = kind(f.address.value.trim());
+  // The steps appear as soon as the address says whose they are, without taking the keyboard away.
+  box.addEventListener("input", e => {
+    if (e.target.name !== "address" || kind(e.target.value.trim()) === was) return;
+    was = kind(e.target.value.trim());
+    const t = document.createElement("div");
+    t.innerHTML = mailFields(e.target.value.trim());
+    while (box.children.length > 1) box.lastElementChild.remove();
+    box.append(...[...t.children].slice(1));
+  });
+}
+async function connectMail(f) {
+  const pw = f.password;
+  if (!pw) throw new Error(/@(outlook|hotmail|live|msn)\./i.test(f.address.value) ? "Outlook and Hotmail cannot be connected." : "Enter your whole email address first.");
+  if (!pw.value) {
+    let t = "";
+    try { t = (await navigator.clipboard.readText()).trim(); } catch { /* not allowed: paste it by hand */ }
+    if (/^[a-z]{4}([ -]?[a-z]{4}){3}$/i.test(t)) pw.value = t;
+    else {
+      $("[data-mail-pw]", f).hidden = false;
+      throw new Error("There is no app password in what you copied last. Copy it again, or paste it into the field.");
+    }
+  }
+  try { await api("/api/mail/connect", { method: "POST", json: { address: f.address.value.trim(), password: pw.value, host: f.host?.value || "" } }); }
+  catch (ex) { pw.value = ""; $("[data-mail-pw]", f).hidden = false; throw ex; }
+  toast("Your email is connected");
+  await loadStatus();
+}
+
 // The guided setup of a new account: one question per screen, with the way there on top. Each step is saved at once, so
 // it goes on where you left, also after moving from the browser to the icon on the Home Screen.
 
-const WELCOME = [["password", "Password"], ["app", "App"], ["jobs", "Job"], ["places", "Place"], ["cv", "CV"], ["alerts", "Alerts"]];
+const WELCOME = [["password", "Password"], ["app", "App"], ["jobs", "Job"], ["places", "Place"], ["cv", "CV"], ["mail", "Email"], ["alerts", "Alerts"]];
 // On a computer there is no app to add, and in the app that step is done.
 const welcomeSteps = () => WELCOME.filter(([k]) => k !== "app" || (isPhone() && !standalone()));
 
@@ -2947,6 +3005,10 @@ function renderWelcome(step = state.status.welcome) {
       <label class="btn btn-secondary btn-lg w-file">${cv ? "Choose another file" : "Choose a file"}<input type="file" accept=".pdf,.docx,.tex,.zip,.txt,.md" class="sr" data-w-cv></label>
       <p class="hint">PDF or Word. It is stored on the computer that Sift runs on, not at a job site.</p>
       ${cv ? buttons(last ? "Start looking" : "Next") : `<p class="error" data-error role="alert"></p><button class="btn btn-quiet" type="button" data-w-skip>Later</button>`}`,
+    mail: () => state.status.mail?.ready
+      ? `<div><h1 class="title-xl">Your email</h1></div><p class="w-done">${icon("check")}<span>${esc(state.status.mail.address)} is connected</span></p>${buttons("Next")}`
+      : `<div><h1 class="title-xl">Connect your email</h1><p class="muted">When a company answers, Sift shows it on the job and tells you. It only reads: it never sends, changes or deletes a mail.</p></div>
+      <div class="stack" data-mail-fields>${mailFields("")}</div>${buttons("Paste and connect", "Later")}`,
     alerts: () => `<div><h1 class="title-xl">Hear about new jobs</h1><p class="muted">One message when a new job fits you or a company answers. You can switch each kind off in Settings.</p></div>
       ${"PushManager" in window ? buttons("Turn on and start looking", "Not now, start looking")
         : `<p class="callout small">${isIOS() ? "This works once Sift is on your Home Screen. You can turn it on there later, under Settings." : "This browser cannot show notifications."}</p>${buttons("Start looking")}`}`,
@@ -2970,6 +3032,7 @@ function renderWelcome(step = state.status.welcome) {
   };
   $$("[data-w-to]").forEach(b => b.addEventListener("click", () => renderWelcome(b.dataset.wTo)));
   $("[data-w-skip]", f)?.addEventListener("click", () => run(() => move({})));
+  bindMailFields(f);
   $("[data-w-show]", f)?.addEventListener("change", e => { f.password.type = e.target.checked ? "text" : "password"; });
   $("[data-w-cv]", f)?.addEventListener("change", e => {
     const file = e.target.files[0];
@@ -2997,6 +3060,7 @@ function renderWelcome(step = state.status.welcome) {
       }
       if (step === "places") return move({ home: d.get("home"), languages: d.get("languages"),
         profile: { ...p, where: d.getAll("where").map(w => w.replace(/,.*/, "").trim()).filter(Boolean), setup: d.get("setup") } });
+      if (step === "mail" && !state.status.mail?.ready) await connectMail(f);
       if (step === "alerts" && "PushManager" in window) await enablePush();
       return move({});
     });

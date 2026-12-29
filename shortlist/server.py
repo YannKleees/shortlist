@@ -208,7 +208,8 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
         d = to_api(m)
         addr = setting("mail_address")
         msgid = m["msgid"].strip("<>")
-        d["gmail"] = f"https://mail.google.com/mail/u/{addr or 0}/#search/rfc822msgid%3A{msgid}" if "@" in msgid else ""
+        d["gmail"] = f"https://mail.google.com/mail/u/{addr or 0}/#search/rfc822msgid%3A{msgid}" \
+            if "@" in msgid and setting("mail_host", "imap.gmail.com") == "imap.gmail.com" else ""
         return d
 
     def owners_notify(title, body, url="/", tag=None, kind=None):
@@ -423,7 +424,7 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
 
     # Status and settings
 
-    STEPS = ("password", "app", "jobs", "places", "cv", "alerts", "done")
+    STEPS = ("password", "app", "jobs", "places", "cv", "mail", "alerts", "done")
 
     def welcome():
         """The step of the guided setup somebody is at. Empty once it is done, and for a Sift that was in use before it existed."""
@@ -1339,7 +1340,7 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
     def check_mail():
         addr, pw = setting("mail_address"), setting("mail_password")
         if not (addr and pw):
-            return {"ok": False, "message": "Add your Gmail address and app password in Settings."}
+            return {"ok": False, "message": "Connect your email in Settings."}
         if not mail_lock.acquire(blocking=False):
             return {"ok": False, "message": "Already checking your mail."}
         result = {"ok": True, "added": 0, "applied": 0, "replies": 0, "message": ""}
@@ -1380,7 +1381,7 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
                         owners_notify("A mail that looks like an answer", m.subject[:140], url="/#/mail", tag="mail-loose", kind="reply")
                 db.set_setting(con, "mail_loose", json.dumps([x for x in loose if not db.mail_known(con, x["msgid"])][-40:]))
         except imaplib.IMAP4.error:
-            result = {"ok": False, "message": "Gmail refused the login. Check the address and the app password (not your normal password)."}
+            result = {"ok": False, "message": "Your mailbox refused the login. Make a new app password and connect again."}
         except OSError:
             result = {"ok": False, "message": "Could not reach the mail server. Are you online?"}
         finally:
@@ -1475,6 +1476,34 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
     app.state.daily = daily_nudges
     app.state.pusher = pusher
     app.state.mail_ready = lambda: bool(setting("mail_address") and setting("mail_password"))
+
+    @app.post("/api/mail/connect")
+    def mail_connect(payload: dict = Body(...)):
+        """Try the mailbox first and save it only when it opens, so a wrong password shows up right away."""
+        addr = str(payload.get("address") or "").strip().lower()
+        pw = re.sub(r"\s+", "", str(payload.get("password") or ""))  # Google shows it in groups of four
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", addr):
+            raise HTTPException(422, "That does not look like an email address.")
+        if mail.NO_IMAP.search(addr):
+            raise HTTPException(422, "Microsoft does not let Sift read Outlook and Hotmail. Use a Gmail or iCloud address, or go on without.")
+        who = mail.provider(addr)
+        host = who[2] if who else str(payload.get("host") or "").strip()
+        if not host:
+            raise HTTPException(422, "Sift can connect Gmail and iCloud. For another mailbox, enter its IMAP server too.")
+        if who and not re.fullmatch(who[3], pw):  # your normal password is not even tried, and never stored
+            raise HTTPException(422, f"That is not an app password. {who[0]} shows it as four groups of four letters.")
+        try:
+            with mail.Mailbox(addr, pw, host=host, factory=imap_factory):
+                pass
+        except imaplib.IMAP4.error:
+            raise HTTPException(422, "The mailbox refused it. Check the address, or make a new app password.") from None
+        except OSError:
+            raise HTTPException(503, "The mailbox did not answer. Try again in a minute.") from None
+        if addr != setting("mail_address"):
+            db.set_setting(con, "mail_last_uid", "0")
+        for k, v in (("mail_address", addr), ("mail_password", pw), ("mail_host", host), ("mail_last_result", "")):
+            db.set_setting(con, k, v)
+        return {"ok": True, "address": addr}
 
     @app.post("/api/mail/check")
     def mail_check():
