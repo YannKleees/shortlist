@@ -71,6 +71,8 @@ fly deploy
 
 A server cannot run a local model, so online Sift writes letters with Claude. A letter costs a few cents. Move your data over with the copy from Settings → Account and `POST /api/import/json`.
 
+**Free searches while the laptop is off: GitHub Actions.** Make a **private** repository, clone it, and run `python -m shortlist --cloud path/to/clone` with the [GitHub CLI](https://cli.github.com) signed in. GitHub then searches three times a day and sends the jobs that fit to your phone; a tap opens the posting. Sift takes the finds in when the laptop is back, and never announces one twice. Your CV text, home and notification keys go into an encrypted secret of that repository, and the jobs you know into a file in it. How it works is in `shortlist/cloud.py`.
+
 ### On the iPhone
 
 1. Open your Sift address in Safari, tap Share, then **Add to Home Screen**. From then on it opens like an app.
@@ -188,6 +190,7 @@ shortlist/
   push.py         Web Push notifications
   mail.py         read only Gmail: shared jobs, applications, replies
   launch.py       the taskbar icon: starts the server quietly and opens the app window
+  cloud.py        the search on GitHub for the hours when the laptop is off
   reset.py        the job list as CSV files, and starting again with an empty one
   geo.py          OpenStreetMap places, distances and routes
 web/              the app: one page, plain JavaScript and CSS, a service worker for notifications

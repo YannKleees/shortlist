@@ -32,9 +32,13 @@ def main(argv=None):
     ap.add_argument("--sign-in-link", metavar="NAME", help="print a one time sign in link for this person, for example if you forgot your password")
     ap.add_argument("--export-csv", metavar="FOLDER", help="write the jobs, timeline, people and finds as CSV files and stop")
     ap.add_argument("--reset-jobs", action="store_true", help="with --export-csv: then empty the job list, after a full copy of the database")
+    ap.add_argument("--cloud", metavar="FOLDER", help="search on GitHub too: connect to the clone of your private repository in FOLDER")
     args = ap.parse_args(argv)
     if args.sign_in_link:
         return print_sign_in_link(args)
+    if args.cloud:
+        from . import cloud
+        return cloud.connect(args.db, args.cloud)
     if args.reset_jobs and not args.export_csv:
         ap.error("--reset-jobs needs --export-csv FOLDER, so nothing is lost")
     if args.export_csv:
@@ -104,6 +108,13 @@ def watch(app, minutes, find=True):
                 app.state.daily()
         except Exception as e:
             print(f"Reminder failed: {e}")
+        try:
+            from . import cloud
+            n = cloud.sync(app)
+            if n:
+                print(f"GitHub: {n} new finds")
+        except Exception as e:  # offline, or signed out of GitHub: the next round tries again
+            print(f"GitHub sync failed: {e} {(getattr(e, 'stderr', '') or '').strip()}")
         try:
             if find and 8 <= time.localtime().tm_hour < 22:  # no phone buzzing at night
                 good = app.state.find()

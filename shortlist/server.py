@@ -1164,6 +1164,20 @@ def create_app(db_path="shortlist.db", fetch=ingest.fetch, llm_post=requests.pos
 
     app.state.tell_finds = tell_finds
 
+    def import_found(items):
+        """Finds from the search on GitHub (see cloud.py). Those your phone heard about are not announced again."""
+        with find_lock:
+            since = (date.today() - timedelta(days=21)).isoformat()
+            added = keep([f for f in items if f["found_at"] >= since], profile())
+            told = [f["id"] for f in items if f["id"] in added and f.get("told")]
+            if told:
+                db.set_setting(con, "finds_told", json.dumps((_json(setting("finds_told"), []) + told)[-300:]))
+            fold_twins()
+        return len(added)
+
+    app.state.import_found = import_found
+    app.state.con = con
+
     @app.post("/api/finds/{fid}/read")
     def read_find(fid: str):
         # Open the posting itself, so the score, the years asked and the degree come from the full text.
